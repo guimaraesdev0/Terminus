@@ -24,7 +24,7 @@ The runtime canvas displays orchestrators, worker agents, browser panels, and th
 
 - **Visual runtime canvas** - arrange shell and Chromium panels with automatic or manual layouts.
 - **Multi-agent workflows** - run Codex, Claude Code, OpenCode, Kimi Code, or custom commands as workers.
-- **Scoped orchestration** - Codex orchestrators can control only nodes connected by outgoing graph edges.
+- **Scoped orchestration** - Codex and OpenCode orchestrators can control only nodes connected by outgoing graph edges.
 - **Mission tracking** - define objectives, acceptance criteria, priorities, tasks, lifecycle states, evidence, and final reports.
 - **Persistent workspaces** - restore runtime layouts and project state from the local `.terminus` directory.
 - **Integrated terminals** - interact with real pseudo-terminal sessions powered by `node-pty` and xterm.js.
@@ -68,7 +68,7 @@ Each orchestrator session receives an in-memory token scoped to its project and 
 - npm
 - At least one supported agent CLI installed and authenticated if you plan to run agent workers
 
-The available providers are Codex, Claude Code, OpenCode, Kimi Code, and custom shell commands. Codex is currently the only provider supported in the orchestrator role.
+The available providers are Codex, Claude Code, OpenCode, Kimi Code, and custom shell commands. Codex and OpenCode are the only providers supported in the orchestrator role.
 
 ## Quick Start
 
@@ -160,7 +160,7 @@ Treat custom worker commands and agent CLIs as trusted local processes: they exe
 ## Current Limitations
 
 - Browser automation is limited to panel lifecycle, naming, and target URL management; DOM interaction, screenshots, and downloads are not yet available through MCP.
-- Only Codex has an orchestrator adapter. Other supported providers currently run as workers.
+- Only Codex and OpenCode have orchestrator adapters. Other supported providers currently run as workers.
 - Worker delegation uses PTY input and output rather than a structured provider-agnostic dispatch protocol.
 - A complete policy engine, durable run recovery, idempotent dispatch, comprehensive audit logging, and signed distribution are not yet implemented.
 - Automated test coverage and CI workflows are not yet included in the repository.

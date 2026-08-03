@@ -436,9 +436,11 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     setAgentConfigError(null);
   };
 
+  const ORCHESTRATOR_PROVIDERS: AgentProvider[] = ['codex', 'opencode'];
+
   const changeAgentRole = (role: AgentRuntimeRole) => {
     setAgentConfigRole(role);
-    if (role === 'orchestrator') {
+    if (role === 'orchestrator' && !ORCHESTRATOR_PROVIDERS.includes(agentConfigProvider)) {
       setAgentConfigProvider('codex');
       setAgentConfigCommand('codex');
     }
@@ -451,8 +453,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       setAgentConfigError('Agent command is required.');
       return;
     }
-    if (agentConfigRole === 'orchestrator' && agentConfigProvider !== 'codex') {
-      setAgentConfigError('Orchestrator MCP injection is currently available for Codex.');
+    if (agentConfigRole === 'orchestrator' && !ORCHESTRATOR_PROVIDERS.includes(agentConfigProvider)) {
+      setAgentConfigError('Orchestrator MCP injection is currently available for Codex and OpenCode.');
       return;
     }
 
@@ -1670,12 +1672,13 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                 <select
                   value={agentConfigProvider}
                   onChange={(event) => changeAgentProvider(event.target.value as AgentProvider)}
-                  disabled={agentConfigRole === 'orchestrator'}
-                  className="w-full bg-panel/40 border border-line-2 px-2.5 py-2 text-[12px] text-fg outline-none focus:border-accent mb-4 disabled:text-fg-dim"
+                  className="w-full bg-panel/40 border border-line-2 px-2.5 py-2 text-[12px] text-fg outline-none focus:border-accent mb-4"
                 >
-                  {AGENT_PROVIDER_OPTIONS.map((provider) => (
-                    <option key={provider.value} value={provider.value}>{provider.label}</option>
-                  ))}
+                  {AGENT_PROVIDER_OPTIONS
+                    .filter((provider) => agentConfigRole !== 'orchestrator' || ORCHESTRATOR_PROVIDERS.includes(provider.value))
+                    .map((provider) => (
+                      <option key={provider.value} value={provider.value}>{provider.label}</option>
+                    ))}
                 </select>
 
                 <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Command</label>

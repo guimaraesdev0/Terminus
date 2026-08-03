@@ -436,6 +436,57 @@ const buildCodexOrchestratorCommand = (baseCommand: string, mission?: Mission | 
   return commandParts.join(' ')
 }
 
+const OPENCODE_MCP_SERVER_NAME = 'terminus'
+
+const buildOpenCodeOrchestratorConfig = ({
+  projectPath,
+  mcpScriptPath,
+  runtimeBridgeUrl,
+  runtimeBridgeToken,
+  orchestratorNodeId
+}: {
+  projectPath: string
+  mcpScriptPath: string
+  runtimeBridgeUrl: string
+  runtimeBridgeToken: string
+  orchestratorNodeId: string
+}) => {
+  if (!fs.existsSync(mcpScriptPath)) {
+    throw new Error(`Internal MCP build not found at ${mcpScriptPath}. Run: npm run mcp:build`)
+  }
+
+  // OpenCode prefixes every MCP tool with the sanitized server name
+  // (`McpCatalog.toolName`), and our MCP tool names already start with
+  // `terminus_`, so the exposed ids are `terminus_terminus_*`.
+  const toolPrefix = `${OPENCODE_MCP_SERVER_NAME}_`
+  const exposedTools = Object.fromEntries(
+    ORCHESTRATOR_MCP_TOOLS.map((tool) => [`${toolPrefix}${tool}`, true])
+  )
+
+  return JSON.stringify({
+    mcp: {
+      [OPENCODE_MCP_SERVER_NAME]: {
+        type: 'local',
+        command: [process.execPath, mcpScriptPath],
+        enabled: true,
+        timeout: 15000,
+        environment: {
+          ELECTRON_RUN_AS_NODE: '1',
+          TERMINUS_PROJECT_PATH: projectPath,
+          TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
+          TERMINUS_RUNTIME_BRIDGE_TOKEN: runtimeBridgeToken,
+          TERMINUS_ORCHESTRATOR_NODE_ID: orchestratorNodeId,
+          TERMINUS_MCP_ROLE: 'orchestrator'
+        }
+      }
+    },
+    tools: {
+      [`${toolPrefix}*`]: false,
+      ...exposedTools
+    }
+  })
+}
+
 const missionDispatchKey = (projectPath: string, missionId: string, nodeId: string) => (
   `${path.resolve(projectPath).toLowerCase()}:${missionId}:${nodeId}`
 )
@@ -658,10 +709,10 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
     return result
   }
 
-  if (provider !== 'codex') {
+  if (provider !== 'codex' && provider !== 'opencode') {
     return {
       success: false,
-      error: 'Orchestrator injection is currently available for Codex. Other provider adapters are planned next.'
+      error: 'Orchestrator MCP injection is currently available for Codex and OpenCode. Other provider adapters are planned next.'
     }
   }
 
@@ -676,12 +727,31 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
     ) ? activeMission : null
 
     scopedSession = scopedSessionAuthority.issue(projectPath, id)
-    const launchCommand = buildCodexOrchestratorCommand(baseCommand, launchMission)
-    const result = createShellSession({
-      id,
-      cwd: projectPath,
-      initialCommand: launchCommand,
-      environment: {
+
+    let launchCommand: string
+    let environment: Record<string, string>
+    if (provider === 'opencode') {
+      // OpenCode picks up the Terminus MCP server and tool whitelist from the
+      // inline runtime config override. Nothing is written to the user's
+      // global or project config files.
+      launchCommand = baseCommand
+      environment = {
+        OPENCODE_CONFIG_CONTENT: buildOpenCodeOrchestratorConfig({
+          projectPath,
+          mcpScriptPath: resolveInternalMcpScriptPath(),
+          runtimeBridgeUrl,
+          runtimeBridgeToken: scopedSession.token,
+          orchestratorNodeId: id
+        }),
+        TERMINUS_PROJECT_PATH: projectPath,
+        TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
+        TERMINUS_RUNTIME_BRIDGE_TOKEN: scopedSession.token,
+        TERMINUS_ORCHESTRATOR_NODE_ID: id,
+        TERMINUS_MCP_ROLE: 'orchestrator'
+      }
+    } else {
+      launchCommand = buildCodexOrchestratorCommand(baseCommand, launchMission)
+      environment = {
         ELECTRON_RUN_AS_NODE: '1',
         TERMINUS_PROJECT_PATH: projectPath,
         TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
@@ -689,17 +759,28 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
         TERMINUS_ORCHESTRATOR_NODE_ID: id,
         TERMINUS_MCP_ROLE: 'orchestrator'
       }
+    }
+
+    const result = createShellSession({
+      id,
+      cwd: projectPath,
+      initialCommand: launchCommand,
+      environment
     })
     if (!result.success) {
       scopedSessionAuthority.revokeNode(id)
     } else {
       shellAgentConfigurations.set(id, configuration)
-      if (launchMission) {
+      if (provider === 'codex' && launchMission) {
+        // The Codex launch command embeds the dispatch prompt, so mark it as
+        // dispatched to avoid double-sending. OpenCode's TUI cannot take a
+        // prompt argument, so it always falls through to the deferred PTY
+        // dispatch below.
         dispatchedMissions.add(missionDispatchKey(projectPath, launchMission.id, id))
       } else if (activeMission?.status === 'running') {
         // The orchestrator's launch command is written ~100ms after spawn, so the
         // dispatch prompt must not be written before it (it would land in the shell
-        // instead of codex). Defer until codex is up.
+        // instead of the agent). Defer until the agent is up.
         setTimeout(() => dispatchMissionIfPossible(projectPath, activeMission), 1200)
       }
     }
