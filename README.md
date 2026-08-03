@@ -141,7 +141,7 @@ The MCP server currently exposes tools in the following areas:
 - agent definition discovery;
 - connected-node graph inspection;
 - terminal creation, buffer reading, input, and closure;
-- browser-panel creation, URL updates, renaming, and closure;
+- browser-panel creation, URL updates, renaming, closure, and full page automation (snapshots, element inspection, clicks, typing, selection, navigation, JavaScript evaluation, screenshots, and console access);
 - mission creation, updates, lifecycle transitions, task tracking, evidence, and reports.
 
 See [`mcp/README.md`](./mcp/README.md) for the current tool inventory and MCP-specific development notes.
@@ -152,14 +152,14 @@ See [`mcp/README.md`](./mcp/README.md) for the current tool inventory and MCP-sp
 - Orchestrator credentials are held in memory and scoped to a project and source node.
 - Directed graph permissions are not transitive.
 - Workers do not receive the Terminus control-plane MCP server.
-- Codex MCP settings are injected through ephemeral process overrides rather than written to global configuration.
+- Codex and OpenCode MCP settings are injected through ephemeral process overrides rather than written to global configuration.
 - Filesystem tools validate paths against the selected project root.
 
 Treat custom worker commands and agent CLIs as trusted local processes: they execute with the permissions of the current operating-system user.
 
 ## Current Limitations
 
-- Browser automation is limited to panel lifecycle, naming, and target URL management; DOM interaction, screenshots, and downloads are not yet available through MCP.
+- Browser automation operates on the visible `<webview>` panel; hidden or minimized panels may not render for `capturePage`, and pages inside `iframe`/shadow DOM are not covered by the main-document snapshot.
 - Only Codex and OpenCode have orchestrator adapters. Other supported providers currently run as workers.
 - Worker delegation uses PTY input and output rather than a structured provider-agnostic dispatch protocol.
 - A complete policy engine, durable run recovery, idempotent dispatch, comprehensive audit logging, and signed distribution are not yet implemented.

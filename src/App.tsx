@@ -8,6 +8,24 @@ import { MissionsScreen } from './screens/MissionsScreen';
 import { Agent, INITIAL_AGENTS } from './mock/agents';
 import type { AgentPanel, AgentProvider, AgentRuntimeRole } from './components/workspace/TerminalPanel';
 import { buildAutoLayout, getBalancedSpans, normalizeLayout } from './utils/runtimeLayout';
+import {
+  browserClick,
+  browserEvaluate,
+  browserFocus,
+  browserGetElement,
+  browserHover,
+  browserScreenshot,
+  browserSelect,
+  browserSnapshot,
+  browserType,
+  browserWaitFor
+} from './utils/browserAutomation';
+import type { ElementTarget } from './utils/browserAutomation';
+import {
+  getBrowserPanel,
+  getConsoleBuffer,
+  listBrowserPanels
+} from './utils/browserRegistry';
 import { 
   Project, 
   getRecentProjects, 
@@ -129,7 +147,7 @@ function App() {
       const { requestId, command, payload: commandPayload } = payload;
 
       try {
-        const result = runRuntimeCommand(command, commandPayload);
+        const result = await runRuntimeCommand(command, commandPayload);
         window.ipcRenderer.send('runtime-command-response', {
           requestId,
           success: true,
@@ -151,7 +169,11 @@ function App() {
     };
   }, []);
 
-  const runRuntimeCommand = (command: string, payload: Record<string, unknown>) => {
+  const runRuntimeCommand = async (command: string, payload: Record<string, unknown>) => {
+    if (command.startsWith('browser-')) {
+      return runBrowserCommand(command, payload);
+    }
+
     if (command === 'create-terminal-panel') {
       const projectPath = asRequiredString(payload.projectPath, 'projectPath');
       const panelId = asRequiredString(payload.panelId, 'panelId');
@@ -383,6 +405,121 @@ function App() {
     }
 
     throw new Error(`Unsupported runtime command: ${command}`);
+  };
+
+  const targetFromPayload = (payload: Record<string, unknown>): ElementTarget => ({
+    selector: asOptionalString(payload.selector) || undefined,
+    index: payload.index !== undefined && payload.index !== null ? Number(payload.index) : undefined
+  });
+
+  const updateBrowserPanelTarget = (projectPath: string, panelId: string, target: string) => {
+    setRuntimeSessions((prev) => {
+      const current = prev[projectPath];
+      if (!current) return prev;
+      return {
+        ...prev,
+        [projectPath]: {
+          ...current,
+          panels: current.panels.map((panel) => (
+            panel.id === panelId
+              ? { ...panel, metadata: { ...panel.metadata, initial_target: target } }
+              : panel
+          ))
+        }
+      };
+    });
+  };
+
+  const runBrowserCommand = async (command: string, payload: Record<string, unknown>) => {
+    if (command === 'browser-list') {
+      const panelIds = Array.isArray(payload.panelIds) ? payload.panelIds.map(String) : listBrowserPanels();
+      const panels = panelIds.map((panelId) => {
+        const webview = getBrowserPanel(panelId);
+        return webview
+          ? { panelId, url: webview.getURL(), title: webview.getTitle() }
+          : { panelId, mounted: false };
+      });
+      return { ok: true, panels };
+    }
+
+    const panelId = asRequiredString(payload.panelId, 'panelId');
+    const webview = getBrowserPanel(panelId);
+    if (!webview) {
+      throw new Error(`Browser panel is not mounted: ${panelId}`);
+    }
+
+    switch (command) {
+      case 'browser-snapshot':
+        return {
+          panelId,
+          url: webview.getURL(),
+          title: webview.getTitle(),
+          ...(await browserSnapshot(webview, {
+            maxText: payload.maxText !== undefined ? Number(payload.maxText) : undefined,
+            maxElements: payload.maxElements !== undefined ? Number(payload.maxElements) : undefined
+          }))
+        };
+      case 'browser-get-url':
+        return { ok: true, panelId, url: webview.getURL() };
+      case 'browser-get-title':
+        return { ok: true, panelId, title: webview.getTitle() };
+      case 'browser-navigate': {
+        const url = asRequiredString(payload.url, 'url');
+        await webview.loadURL(url);
+        if (typeof payload.projectPath === 'string') {
+          updateBrowserPanelTarget(payload.projectPath, panelId, url);
+        }
+        return { ok: true, panelId, url };
+      }
+      case 'browser-reload':
+        webview.reload();
+        return { ok: true, panelId };
+      case 'browser-back':
+        return { ok: true, panelId, went: webview.canGoBack() ? webview.goBack() : false };
+      case 'browser-forward':
+        return { ok: true, panelId, went: webview.canGoForward() ? webview.goForward() : false };
+      case 'browser-click':
+        return { panelId, ...(await browserClick(webview, targetFromPayload(payload))) };
+      case 'browser-type':
+        return {
+          panelId,
+          ...(await browserType(webview, targetFromPayload(payload), asRequiredString(payload.text, 'text'), Boolean(payload.clear)))
+        };
+      case 'browser-select':
+        return {
+          panelId,
+          ...(await browserSelect(webview, targetFromPayload(payload), asRequiredString(payload.value, 'value')))
+        };
+      case 'browser-hover':
+        return { panelId, ...(await browserHover(webview, targetFromPayload(payload))) };
+      case 'browser-focus':
+        return { panelId, ...(await browserFocus(webview, targetFromPayload(payload))) };
+      case 'browser-get-element':
+        return { panelId, ...(await browserGetElement(webview, targetFromPayload(payload))) };
+      case 'browser-evaluate':
+        return { panelId, ...(await browserEvaluate(webview, asRequiredString(payload.expression, 'expression'))) };
+      case 'browser-wait':
+        return {
+          panelId,
+          ...(await browserWaitFor(webview, {
+            ...targetFromPayload(payload),
+            url: asOptionalString(payload.url) || undefined,
+            expression: asOptionalString(payload.expression) || undefined,
+            timeoutMs: payload.timeoutMs !== undefined ? Number(payload.timeoutMs) : undefined,
+            pollMs: payload.pollMs !== undefined ? Number(payload.pollMs) : undefined
+          }))
+        };
+      case 'browser-screenshot':
+        return { panelId, ...(await browserScreenshot(webview)) };
+      case 'browser-get-console':
+        return {
+          ok: true,
+          panelId,
+          lines: getConsoleBuffer(panelId, payload.limit !== undefined ? Number(payload.limit) : 200)
+        };
+      default:
+        throw new Error(`Unsupported browser command: ${command}`);
+    }
   };
 
   const updateRuntimeSession = (projectPath: string, updater: (session: ProjectRuntimeSession) => ProjectRuntimeSession) => {

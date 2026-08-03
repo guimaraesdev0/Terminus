@@ -340,6 +340,24 @@ const ORCHESTRATOR_MCP_TOOLS = [
   'terminus_panel_close',
   'terminus_browser_open',
   'terminus_browser_update',
+  'terminus_browser_list',
+  'terminus_browser_snapshot',
+  'terminus_browser_get_element',
+  'terminus_browser_click',
+  'terminus_browser_type',
+  'terminus_browser_select',
+  'terminus_browser_hover',
+  'terminus_browser_focus',
+  'terminus_browser_evaluate',
+  'terminus_browser_wait',
+  'terminus_browser_navigate',
+  'terminus_browser_get_url',
+  'terminus_browser_get_title',
+  'terminus_browser_reload',
+  'terminus_browser_back',
+  'terminus_browser_forward',
+  'terminus_browser_screenshot',
+  'terminus_browser_get_console',
   'terminus_missions_list',
   'terminus_mission_get',
   'terminus_mission_create',
@@ -847,7 +865,7 @@ const killShellSession = (id: string) => {
   return { success: false }
 }
 
-const sendRuntimeCommand = (command: string, payload: Record<string, unknown>) => {
+const sendRuntimeCommand = (command: string, payload: Record<string, unknown>, timeoutMs = 10000) => {
   if (!win) {
     return Promise.reject(new Error('Renderer window is not available.'))
   }
@@ -858,7 +876,7 @@ const sendRuntimeCommand = (command: string, payload: Record<string, unknown>) =
     const timeoutId = setTimeout(() => {
       runtimeCommandResolvers.delete(requestId)
       reject(new Error(`Renderer runtime command timed out: ${command}`))
-    }, 10000)
+    }, timeoutMs)
 
     runtimeCommandResolvers.set(requestId, { resolve, reject, timeoutId })
     win?.webContents.send('runtime-command', {
@@ -945,6 +963,35 @@ const assertConnectedPanelAccess = (
   if (!panel) throw new Error(`Panel not found: ${panelId}`)
   return { session, panel }
 }
+
+const requireBrowserPanelAccess = (
+  context: RuntimeBridgeRequestContext,
+  panelId: string
+) => {
+  const access = assertConnectedPanelAccess(context, panelId)
+  if (access.panel.type !== 'chromium') {
+    throw new Error(`Panel is not a browser: ${panelId}`)
+  }
+  return access
+}
+
+const FORWARDABLE_BROWSER_ACTIONS = new Set<string>([
+  'browser-snapshot',
+  'browser-click',
+  'browser-type',
+  'browser-select',
+  'browser-hover',
+  'browser-focus',
+  'browser-get-element',
+  'browser-evaluate',
+  'browser-wait',
+  'browser-get-url',
+  'browser-get-title',
+  'browser-reload',
+  'browser-back',
+  'browser-forward',
+  'browser-get-console'
+])
 
 const readJsonBody = async (request: IncomingMessage) => {
   const chunks: Buffer[] = []
@@ -1113,6 +1160,101 @@ const handleRuntimeBridgeAction = async (
     })
 
     return { success: true }
+  }
+
+  if (FORWARDABLE_BROWSER_ACTIONS.has(action)) {
+    const panelId = String(payload.panelId || '')
+    if (!panelId) throw new Error('panelId is required.')
+    const { session } = requireBrowserPanelAccess(context, panelId)
+
+    const forwarded: Record<string, unknown> = { projectPath: session.projectPath, panelId }
+    const knownKeys = ['selector', 'index', 'text', 'clear', 'value', 'expression', 'url', 'timeoutMs', 'pollMs', 'maxText', 'maxElements', 'limit']
+    for (const key of knownKeys) {
+      if (payload[key] !== undefined) forwarded[key] = payload[key]
+    }
+
+    const timeoutMs = action === 'browser-wait'
+      ? Math.min(70000, (Number(payload.timeoutMs) || 10000) + 5000)
+      : undefined
+
+    return timeoutMs
+      ? sendRuntimeCommand(action, forwarded, timeoutMs)
+      : sendRuntimeCommand(action, forwarded)
+  }
+
+  if (action === 'browser-navigate') {
+    const panelId = String(payload.panelId || '')
+    if (!panelId) throw new Error('panelId is required.')
+    const url = String(payload.url || '')
+    if (!url) throw new Error('url is required.')
+    const { session } = requireBrowserPanelAccess(context, panelId)
+    return sendRuntimeCommand('browser-navigate', { projectPath: session.projectPath, panelId, url })
+  }
+
+  if (action === 'browser-screenshot') {
+    const panelId = String(payload.panelId || '')
+    if (!panelId) throw new Error('panelId is required.')
+    const { session } = requireBrowserPanelAccess(context, panelId)
+
+    const result = (await sendRuntimeCommand('browser-screenshot', {
+      projectPath: session.projectPath,
+      panelId
+    })) as Record<string, unknown>
+
+    if (result?.ok && typeof result.base64 === 'string') {
+      const screenshotsDir = path.join(session.projectPath, '.terminus', 'screenshots')
+      fs.mkdirSync(screenshotsDir, { recursive: true })
+      const fileName = `${panelId}-${Date.now()}.png`
+      const filePath = path.join(screenshotsDir, fileName)
+      fs.writeFileSync(filePath, Buffer.from(result.base64, 'base64'))
+      return {
+        ok: true,
+        panelId,
+        path: filePath,
+        projectPath: session.projectPath
+      }
+    }
+
+    return result
+  }
+
+  if (action === 'browser-list') {
+    const scopedSession = requireOrchestratorContext(context)
+    const projectPath = resolveBridgeProjectPath(
+      context,
+      typeof payload.projectPath === 'string' ? payload.projectPath : null
+    )
+    const connectedPanelIds = getConnectedPanelIds(scopedSession)
+    const panels = listRuntimePanels(projectPath).filter((panel) => (
+      connectedPanelIds.has(panel.id) && panel.type === 'chromium'
+    ))
+
+    const live = (await sendRuntimeCommand('browser-list', {
+      projectPath,
+      panelIds: panels.map((panel) => panel.id)
+    }).catch(() => null)) as Record<string, unknown> | null
+
+    const liveByPanelId = new Map<string, Record<string, unknown>>()
+    if (live && Array.isArray(live.panels)) {
+      for (const item of live.panels as Record<string, unknown>[]) {
+        if (typeof item.panelId === 'string') {
+          liveByPanelId.set(item.panelId, item)
+        }
+      }
+    }
+
+    return {
+      orchestratorNodeId: scopedSession.orchestratorNodeId,
+      panels: panels.map((panel) => {
+        const liveInfo = liveByPanelId.get(panel.id)
+        return {
+          ...panel,
+          mounted: Boolean(liveInfo),
+          url: typeof liveInfo?.url === 'string' ? liveInfo.url : undefined,
+          title: typeof liveInfo?.title === 'string' ? liveInfo.title : undefined
+        }
+      })
+    }
   }
 
   if (action === 'mission-list') {
