@@ -6,6 +6,20 @@ Terminus Agent turns a development workspace into a visual orchestration environ
 
 The project is currently an early-stage MVP (`0.0.1`) intended for local development and experimentation.
 
+## Screenshots
+
+### Home
+
+![Terminus Agent home screen](./images/front.png)
+
+The project launcher provides quick access to recent workspaces, project creation, and local directory attachment.
+
+### Runtime Canvas
+
+![Terminus Agent runtime canvas with connected agent and browser nodes](./images/panel.png)
+
+The runtime canvas displays orchestrators, worker agents, browser panels, and the directed connections that define control boundaries.
+
 ## Highlights
 
 - **Visual runtime canvas** - arrange shell and Chromium panels with automatic or manual layouts.
