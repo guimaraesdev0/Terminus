@@ -1,0 +1,88 @@
+# Terminus MCP
+
+Base inicial do MCP do projeto, separada do frontend e pronta para crescer em modulos.
+
+## Estrutura
+
+- `src/server.ts`: bootstrap do servidor MCP via stdio.
+- `src/context.ts`: contexto compartilhado entre tools e servicos.
+- `src/config.ts`: leitura de ambiente e configuracao base.
+- `src/services/`: regras de negocio e adapters.
+- `src/tools/`: registro modular das tools.
+
+## Tools iniciais
+
+- `terminus_server_capabilities`
+- `terminus_project_inspect`
+- `terminus_project_scaffold`
+- `terminus_memory_read`
+- `terminus_memory_write`
+- `terminus_agents_list`
+- `terminus_files_list`
+- `terminus_file_read_text`
+- `terminus_file_write_text`
+- `terminus_runtime_capabilities`
+- `terminus_graph_list_connected`
+- `terminus_runtime_list_panels`
+- `terminus_terminal_open`
+- `terminus_terminal_read`
+- `terminus_terminal_write`
+- `terminus_panel_close`
+- `terminus_browser_open`
+- `terminus_browser_update`
+- `terminus_missions_list`
+- `terminus_mission_get`
+- `terminus_mission_create`
+- `terminus_mission_update`
+- `terminus_mission_get_active`
+- `terminus_mission_set_active`
+- `terminus_mission_transition`
+- `terminus_mission_task_create`
+- `terminus_mission_task_update`
+- `terminus_mission_submit_report`
+
+## Uso
+
+Build:
+
+```bash
+npm run mcp:build
+```
+
+Start:
+
+```bash
+npm run mcp:start
+```
+
+Launcher automatico para agentes:
+
+```bash
+npm run mcp:agent
+```
+
+Com projeto padrao:
+
+```bash
+set TERMINUS_PROJECT_PATH=C:\path\to\project
+npm run mcp:start
+```
+
+## Extensao
+
+1. Adicione ou ajuste um servico em `src/services`.
+2. Registre um novo modulo em `src/tools`.
+3. Inclua o modulo em `src/tools/index.ts`.
+
+O runtime agora usa uma bridge local entre o Electron main process e o MCP server. Browser ainda esta limitado a criacao/atualizacao/fechamento de panel com target URL; automacao da pagina continua fora de escopo por enquanto.
+
+O MCP do Terminus e injetado somente no terminal configurado como orquestrador. Agentes workers nao recebem esse servidor MCP: eles sao controlados pelo orquestrador por meio do runtime de terminais e, futuramente, pelos adapters de provider. As tools de missao derivam o projeto da sessao do servidor e nao aceitam `projectPath` enviado pelo modelo.
+
+No canvas, clique com o botao direito em um terminal e use `CONFIGURE AGENT`. O modo `WORKER` inicia Codex, Claude Code, OpenCode, Kimi Code ou um comando customizado sem acesso ao control plane. O modo `ORCHESTRATOR` atualmente suporta Codex e injeta o MCP via overrides efemeros `-c`, sem alterar o `config.toml` global do usuario.
+
+Cada sessao orquestradora recebe um token em memoria, limitado ao projeto e ao node de origem. `terminus_graph_list_connected` retorna apenas os destinos de conexoes direcionadas que saem desse node; as tools de terminal e browser recusam qualquer outro painel. Nodes criados pelo MCP sao conectados automaticamente ao orquestrador que os criou.
+
+O launcher `dist-mcp/launcher.js` faz duas coisas automaticamente:
+
+- descobre o projeto atual subindo a arvore de pastas ate encontrar `.terminus/config.json`
+- le `.terminus/runtime-bridge.json` para conectar no runtime do app sem precisar passar URL/token manualmente

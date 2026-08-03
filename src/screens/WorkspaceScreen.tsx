@@ -1,0 +1,1928 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Titlebar } from '../components/layout/Titlebar';
+import { Topbar } from '../components/layout/Topbar';
+import { Project } from '../utils/projectService';
+import { speechController } from '../utils/speechService';
+import { getSpeechSettings } from '../utils/speechSettingsService';
+import { CenterAlert } from '../components/ui/CenterAlert';
+import type { ScreenState } from '../App';
+import {
+  TerminalPanel,
+  type AgentPanel,
+  type AgentProvider,
+  type AgentRuntimeRole
+} from '../components/workspace/TerminalPanel';
+import { Agent } from '../mock/agents';
+import type {
+  RuntimeCanvasItem,
+  RuntimeConnection,
+  RuntimeSession
+} from '../domain/runtime';
+import {
+  GRID_COLUMNS,
+  NODE_START_X,
+  NODE_START_Y,
+  normalizeLayout
+} from '../utils/runtimeLayout';
+
+export type CanvasItemType = RuntimeCanvasItem['type'];
+type AddNodeType = 'agent' | 'terminal' | 'browser' | CanvasItemType;
+
+export type { RuntimeCanvasItem, RuntimeConnection };
+
+interface ConnectionDraft {
+  fromId: string;
+  x: number;
+  y: number;
+  velocityX: number;
+  velocityY: number;
+}
+
+interface SelectionRect {
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export type ProjectRuntimeSession = RuntimeSession;
+
+interface WorkspaceScreenProps {
+  project: Project;
+  onNavigate: (screen: ScreenState, project?: Project) => void;
+  agents: Agent[];
+  session: ProjectRuntimeSession;
+  totalPanelsCount?: number;
+  onSessionChange: (projectPath: string, updater: (session: ProjectRuntimeSession) => ProjectRuntimeSession) => void;
+  onCloseProject?: () => void;
+}
+
+const CANVAS_WIDTH = 200000;
+const CANVAS_HEIGHT = 200000;
+const PANEL_NODE_WIDTH = 620;
+const PANEL_NODE_HEIGHT = 360;
+const PANEL_COLUMN_WIDTH = PANEL_NODE_WIDTH / 3;
+const CANVAS_NOTE_WIDTH = 320;
+const CANVAS_NOTE_HEIGHT = 150;
+const TEXT_FONT_OPTIONS = [
+  { label: 'Hand', value: 'Virgil, "Comic Sans MS", "Segoe Print", cursive' },
+  { label: 'Sans', value: 'Inter, "Segoe UI", Arial, sans-serif' },
+  { label: 'Mono', value: '"JetBrains Mono", "Fira Code", Consolas, monospace' },
+  { label: 'Serif', value: 'Georgia, "Times New Roman", serif' }
+];
+const TEXT_COLOR_OPTIONS = ['var(--theme-fg)', 'var(--theme-accent)', '#f97316', '#22c55e', '#f43f5e', '#ffffff'];
+const AGENT_PROVIDER_OPTIONS: Array<{ value: AgentProvider; label: string; command: string }> = [
+  { value: 'codex', label: 'Codex', command: 'codex' },
+  { value: 'claude', label: 'Claude Code', command: 'claude' },
+  { value: 'opencode', label: 'OpenCode', command: 'opencode' },
+  { value: 'kimi', label: 'Kimi Code', command: 'kimi' },
+  { value: 'custom', label: 'Custom', command: '' }
+];
+
+const MOCK_LOGS: Record<string, string> = {
+  'claude.backend.eng': [
+    '[04:20:01] $ git checkout -b mis-014/retry-policy',
+    "[04:20:01] Switched to a new branch 'mis-014/retry-policy'",
+    '[04:20:09] reading payment_service.go',
+    '[04:20:11] indexed 412 symbols - 6 call sites for charge()',
+    '[04:20:18] plan: extract retry layer - backoff jitter - idempotency key',
+    '[04:20:24] $ edit payment_service.go +84 -12',
+    '[04:20:25] wrote 1 file - 4 hunks',
+    '[04:20:33] $ go build ./...',
+    '[04:20:41] build ok - 8.2s',
+    '[04:20:42] $ go test ./payment/...',
+    '[04:20:58] PASS  ./payment  (12 tests - 1.94s)',
+    '[04:21:08] composing patch for review'
+  ].join('\n'),
+  'codex.frontend.eng': [
+    '[04:18:42] $ pnpm typecheck',
+    '[04:18:55] 0 errors - 14.3s',
+    '[04:19:02] scaffolding RetryBadge.tsx',
+    '[04:19:11] waiting on backend.eng',
+    '-- -- idle 02:07'
+  ].join('\n'),
+  'runtime.log': [
+    '[04:20:41] OK build ok - 8.2s',
+    '[04:20:58] OK tests - 12 pass',
+    '[04:21:08] -> reviewer queued'
+  ].join('\n')
+};
+
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+const isCanvasPrimitive = (type: AddNodeType): type is CanvasItemType => (
+  type === 'comment' || type === 'text' || type === 'link'
+);
+
+const getPanelWidth = (colSpan = 3) => Math.max(320, Math.round(PANEL_COLUMN_WIDTH * colSpan));
+const getPanelHeight = (rowSpan = 1) => Math.max(220, Math.round(PANEL_NODE_HEIGHT * rowSpan));
+
+const getTextLineCount = (text: string) => Math.max(1, text.split('\n').length);
+
+const getTextDisplayHeight = (item: RuntimeCanvasItem) => {
+  const fontSize = item.fontSize || 28;
+  const autoHeight = Math.ceil(getTextLineCount(item.text) * fontSize * 1.16) + 10;
+
+  if (getTextLineCount(item.text) === 1 && item.h <= 104) {
+    return autoHeight;
+  }
+
+  return Math.max(item.h, autoHeight);
+};
+
+const intersectsRect = (
+  a: { x: number; y: number; w: number; h: number },
+  b: { x: number; y: number; w: number; h: number }
+) => (
+  a.x < b.x + b.w &&
+  a.x + a.w > b.x &&
+  a.y < b.y + b.h &&
+  a.y + a.h > b.y
+);
+
+export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
+  project,
+  onNavigate,
+  agents,
+  session,
+  totalPanelsCount = 0,
+  onSessionChange,
+  onCloseProject
+}) => {
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId: string; kind: 'panel' | 'item' | 'selection' } | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 24, y: 18 });
+  const [connectionDraft, setConnectionDraft] = useState<ConnectionDraft | null>(null);
+  const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
+  const [selectedPanelIds, setSelectedPanelIds] = useState<string[]>([]);
+  const [selectedCanvasItemIds, setSelectedCanvasItemIds] = useState<string[]>([]);
+  const [textConfigItemId, setTextConfigItemId] = useState<string | null>(null);
+  const [addNodeMenu, setAddNodeMenu] = useState<{ x: number; y: number; canvasX: number; canvasY: number } | null>(null);
+  const [agentConfigPanelId, setAgentConfigPanelId] = useState<string | null>(null);
+  const [agentConfigRole, setAgentConfigRole] = useState<AgentRuntimeRole>('shell');
+  const [agentConfigProvider, setAgentConfigProvider] = useState<AgentProvider>('codex');
+  const [agentConfigCommand, setAgentConfigCommand] = useState('codex');
+  const [agentConfigName, setAgentConfigName] = useState('');
+  const [agentConfigBusy, setAgentConfigBusy] = useState(false);
+  const [agentConfigError, setAgentConfigError] = useState<string | null>(null);
+
+  const panelsRef = useRef<AgentPanel[]>(session.panels);
+  const canvasViewportRef = useRef<HTMLDivElement>(null);
+  const panDragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
+  const draftMotionRef = useRef<{
+    x: number;
+    y: number;
+    targetX: number;
+    targetY: number;
+    velocityX: number;
+    velocityY: number;
+    time: number;
+  } | null>(null);
+  const draftAnimationRef = useRef<number | null>(null);
+  const connectionDragRef = useRef<{ startClientX: number; startClientY: number; moved: boolean } | null>(null);
+
+  useEffect(() => {
+    panelsRef.current = session.panels;
+  }, [session.panels]);
+
+  const [speechListening, setSpeechListening] = useState(false);
+  const [speechSupported, setSpeechSupported] = useState(true);
+  const [speechEnabled, setSpeechEnabled] = useState(false);
+  const [speechOverlay, setSpeechOverlay] = useState<{ message: string; variant: 'loading' | 'error' } | null>(null);
+  const speechErrorTimerRef = useRef<number | null>(null);
+  const selectedShellIdRef = useRef<string | null>(null);
+
+  const showSpeechOverlay = (variant: 'loading' | 'error', message: string) => {
+    if (speechErrorTimerRef.current !== null) {
+      window.clearTimeout(speechErrorTimerRef.current);
+      speechErrorTimerRef.current = null;
+    }
+    setSpeechOverlay({ variant, message });
+    if (variant === 'error') {
+      speechErrorTimerRef.current = window.setTimeout(() => {
+        setSpeechOverlay(null);
+        speechErrorTimerRef.current = null;
+      }, 4000);
+    }
+  };
+
+  useEffect(() => {
+    const selectedPanel = session.panels.find((panel) => panel.id === session.selectedPanelId);
+    selectedShellIdRef.current = selectedPanel?.type === 'shell' ? selectedPanel.id : null;
+  }, [session.selectedPanelId, session.panels]);
+
+  useEffect(() => {
+    let mounted = true;
+
+    getSpeechSettings().then((settings) => {
+      if (!mounted) return;
+      setSpeechSupported(speechController.isSupported());
+      setSpeechEnabled(settings.speech?.enabled ?? false);
+    }).catch(() => {
+      if (!mounted) return;
+      setSpeechSupported(speechController.isSupported());
+    });
+
+    speechController.setHandlers({
+      onResult: async (text) => {
+        const shellId = selectedShellIdRef.current;
+        if (!shellId) return;
+        const result = await window.ipcRenderer.invoke('write-to-shell', { id: shellId, command: text }) as {
+          success?: boolean;
+          error?: string;
+        };
+        if (!result?.success) {
+          showSpeechOverlay('error', result?.error || 'Failed to write voice input to the terminal.');
+        }
+      },
+      onListeningChange: (listening) => {
+        if (!mounted) return;
+        setSpeechListening(listening);
+        if (!listening) setSpeechOverlay(null);
+      },
+      onStatus: (status) => {
+        if (!mounted) return;
+        if (status.state === 'loading') {
+          showSpeechOverlay('loading', status.message || 'Loading voice model...');
+        } else if (status.state === 'ready') {
+          setSpeechOverlay(null);
+        }
+      },
+      onError: (message) => {
+        if (!mounted) return;
+        showSpeechOverlay('error', message);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      if (speechErrorTimerRef.current !== null) {
+        window.clearTimeout(speechErrorTimerRef.current);
+        speechErrorTimerRef.current = null;
+      }
+      speechController.setHandlers(null);
+      speechController.stop();
+    };
+  }, []);
+
+  const handleToggleSpeech = async () => {
+    setSpeechOverlay(null);
+
+    if (speechController.isListening) {
+      speechController.stop();
+      return;
+    }
+
+    if (!speechController.isSupported()) {
+      showSpeechOverlay('error', 'Speech recognition is not supported by this build.');
+      return;
+    }
+
+    if (!selectedShellIdRef.current) {
+      return;
+    }
+
+    try {
+      const settings = await getSpeechSettings();
+      if (!settings.speech?.enabled) {
+        showSpeechOverlay('error', 'Enable speech-to-text in Settings.');
+        return;
+      }
+      const result = await speechController.start(
+        settings.speech.deviceId || '',
+        settings.speech.language || 'pt-BR'
+      );
+      if (!result.success) {
+        showSpeechOverlay('error', result.error || 'Failed to start voice input.');
+      }
+    } catch (error) {
+      showSpeechOverlay('error', error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  useEffect(() => () => {
+    if (draftAnimationRef.current !== null) {
+      cancelAnimationFrame(draftAnimationRef.current);
+    }
+  }, []);
+
+  const canvasItems = session.canvasItems || [];
+  const connections = session.connections || [];
+  const nodeLayers = session.nodeLayers || {};
+  const textConfigItem = canvasItems.find((item) => item.id === textConfigItemId && item.type === 'text');
+  const selectedNodeCount = selectedPanelIds.length + selectedCanvasItemIds.length;
+  const agentConfigPanel = session.panels.find((panel) => panel.id === agentConfigPanelId && panel.type === 'shell');
+  const contextMenuPanel = contextMenu?.kind === 'panel'
+    ? session.panels.find((panel) => panel.id === contextMenu.nodeId)
+    : undefined;
+
+  const patchSession = useCallback((updater: (current: ProjectRuntimeSession) => ProjectRuntimeSession) => {
+    onSessionChange(project.pt, (current) => {
+      const next = updater({
+        ...current,
+        canvasItems: current.canvasItems || [],
+        connections: current.connections || [],
+        nodeLayers: current.nodeLayers || {}
+      });
+      return {
+        ...next,
+        canvasItems: next.canvasItems || [],
+        connections: next.connections || [],
+        nodeLayers: next.nodeLayers || {}
+      };
+    });
+  }, [onSessionChange, project.pt]);
+
+  const getTopLayer = (current?: ProjectRuntimeSession) => {
+    const sourceItems = current?.canvasItems || canvasItems;
+    const sourceLayers = current?.nodeLayers || nodeLayers;
+    const itemLayers = sourceItems.map((item) => item.zIndex || 1);
+    const panelLayers = Object.values(sourceLayers);
+    return Math.max(1, ...itemLayers, ...panelLayers);
+  };
+
+  const getNodeLayer = (nodeId: string) => nodeLayers[nodeId] || 1;
+
+  const getPanelFrame = (panel: AgentPanel, index: number) => {
+    const item = session.layout.find((layoutItem) => layoutItem.i === panel.id);
+    const spanW = Math.max(1, item?.w || panel.colSpan || 3);
+    const spanH = Math.max(1, item?.h || panel.rowSpan || 1);
+
+    return {
+      x: item ? item.x : NODE_START_X + (index % 3) * 690,
+      y: item ? item.y : NODE_START_Y + Math.floor(index / 3) * 430,
+      w: getPanelWidth(spanW),
+      h: getPanelHeight(spanH),
+      spanW,
+      spanH
+    };
+  };
+
+  const panelFrames = session.panels.map((panel, index) => ({ panel, frame: getPanelFrame(panel, index) }));
+  const canvasItemFrames = canvasItems.map((item) => ({
+    item,
+    frame: {
+      x: item.x,
+      y: item.y,
+      w: item.w,
+      h: item.type === 'text' ? getTextDisplayHeight(item) : item.h
+    }
+  }));
+
+  const centerInViewport = () => {
+    const viewport = canvasViewportRef.current;
+    if (!viewport) {
+      return { x: NODE_START_X + session.panels.length * 40, y: NODE_START_Y + session.panels.length * 40 };
+    }
+
+    const rect = viewport.getBoundingClientRect();
+    return {
+      x: (rect.width / 2 - pan.x) / zoom,
+      y: (rect.height / 2 - pan.y) / zoom
+    };
+  };
+
+  const handleContextMenu = (e: React.MouseEvent, nodeId: string, kind: 'panel' | 'item' = 'panel') => {
+    e.preventDefault();
+    e.stopPropagation();
+    setAddNodeMenu(null);
+    if (
+      selectedNodeCount > 1 &&
+      ((kind === 'panel' && selectedPanelIds.includes(nodeId)) ||
+        (kind === 'item' && selectedCanvasItemIds.includes(nodeId)))
+    ) {
+      setContextMenu({ x: e.clientX, y: e.clientY, nodeId, kind: 'selection' });
+      return;
+    }
+    setContextMenu({ x: e.clientX, y: e.clientY, nodeId, kind });
+  };
+
+  const handleSelectPanel = (panelId: string) => {
+    patchSession((current) => ({ ...current, selectedPanelId: panelId }));
+  };
+
+  const selectSinglePanel = (panelId: string) => {
+    setSelectedPanelIds([panelId]);
+    setSelectedCanvasItemIds([]);
+    handleSelectPanel(panelId);
+  };
+
+  const selectSingleCanvasItem = (itemId: string) => {
+    setSelectedPanelIds([]);
+    setSelectedCanvasItemIds([itemId]);
+    patchSession((current) => ({ ...current, selectedPanelId: null }));
+  };
+
+  const openAgentConfiguration = (panelId: string) => {
+    const panel = panelsRef.current.find((item) => item.id === panelId && item.type === 'shell');
+    if (!panel) return;
+    const role = panel.metadata.runtime_role || 'shell';
+    const provider = panel.metadata.agent_provider || 'codex';
+    const providerDefault = AGENT_PROVIDER_OPTIONS.find((option) => option.value === provider)?.command || '';
+    setAgentConfigPanelId(panel.id);
+    setAgentConfigRole(role);
+    setAgentConfigProvider(provider);
+    setAgentConfigCommand(panel.metadata.agent_command ?? providerDefault);
+    setAgentConfigName(panel.name);
+    setAgentConfigError(null);
+    setContextMenu(null);
+  };
+
+  const changeAgentProvider = (provider: AgentProvider) => {
+    setAgentConfigProvider(provider);
+    setAgentConfigCommand(AGENT_PROVIDER_OPTIONS.find((option) => option.value === provider)?.command || '');
+    setAgentConfigError(null);
+  };
+
+  const changeAgentRole = (role: AgentRuntimeRole) => {
+    setAgentConfigRole(role);
+    if (role === 'orchestrator') {
+      setAgentConfigProvider('codex');
+      setAgentConfigCommand('codex');
+    }
+    setAgentConfigError(null);
+  };
+
+  const saveAgentConfiguration = async () => {
+    if (!agentConfigPanel) return;
+    if (agentConfigRole !== 'shell' && !agentConfigCommand.trim()) {
+      setAgentConfigError('Agent command is required.');
+      return;
+    }
+    if (agentConfigRole === 'orchestrator' && agentConfigProvider !== 'codex') {
+      setAgentConfigError('Orchestrator MCP injection is currently available for Codex.');
+      return;
+    }
+
+    setAgentConfigBusy(true);
+    setAgentConfigError(null);
+    try {
+      const result = await window.ipcRenderer.invoke('configure-shell-agent', {
+        id: agentConfigPanel.id,
+        projectPath: project.pt,
+        role: agentConfigRole,
+        provider: agentConfigProvider,
+        command: agentConfigCommand.trim()
+      });
+      if (!result?.success) throw new Error(result?.error || 'Failed to configure terminal agent.');
+
+      patchSession((current) => ({
+        ...current,
+        panels: current.panels.map((panel) => panel.id === agentConfigPanel.id
+          ? {
+            ...panel,
+            name: agentConfigName.trim() || panel.name,
+            status: 'run',
+            metadata: {
+              ...panel.metadata,
+              runtime_role: agentConfigRole,
+              agent_provider: agentConfigRole === 'shell' ? undefined : agentConfigProvider,
+              agent_command: agentConfigRole === 'shell' ? undefined : agentConfigCommand.trim()
+            }
+          }
+          : panel)
+      }));
+      setAgentConfigPanelId(null);
+    } catch (error) {
+      setAgentConfigError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAgentConfigBusy(false);
+    }
+  };
+
+  const updatePanelSize = (panelId: string, colSpan: number, rowSpan: number, forceManual = true) => {
+    const nextColSpan = Math.min(GRID_COLUMNS, Math.max(1, colSpan));
+    const nextRowSpan = Math.max(1, rowSpan);
+
+    patchSession((current) => ({
+      ...current,
+      layoutMode: forceManual ? 'manual' : current.layoutMode,
+      panels: current.panels.map((panel) => (
+        panel.id === panelId
+          ? { ...panel, colSpan: nextColSpan, rowSpan: nextRowSpan, customized: true }
+          : panel
+      )),
+      layout: normalizeLayout(current.layout.map((item) => (
+        item.i === panelId
+          ? { ...item, w: nextColSpan, h: nextRowSpan }
+          : item
+      )))
+    }));
+  };
+
+  const handleToggleSize = (panelId: string) => {
+    const panel = panelsRef.current.find((item) => item.id === panelId);
+    if (!panel) return;
+
+    const nextSpan =
+      panel.span === 'wide' ? 'tall' :
+        panel.span === 'tall' ? 'full' :
+          panel.span === 'full' ? 'normal' : 'wide';
+
+    const colSpan = nextSpan === 'wide' ? 4 : nextSpan === 'full' ? 6 : 3;
+    const rowSpan = nextSpan === 'tall' || nextSpan === 'full' ? 2 : 1;
+
+    patchSession((current) => ({
+      ...current,
+      layoutMode: 'manual',
+      panels: current.panels.map((item) => (
+        item.id === panelId
+          ? { ...item, span: nextSpan, colSpan, rowSpan, customized: true }
+          : item
+      )),
+      layout: normalizeLayout(current.layout.map((item) => (
+        item.i === panelId
+          ? { ...item, w: colSpan, h: rowSpan }
+          : item
+      )))
+    }));
+  };
+
+  const createCanvasItem = (type: CanvasItemType, position?: { x: number; y: number }): RuntimeCanvasItem => {
+    const center = position || centerInViewport();
+    const shortId = Math.random().toString(36).substring(2, 8);
+    const defaults = {
+      comment: {
+        w: CANVAS_NOTE_WIDTH,
+        h: CANVAS_NOTE_HEIGHT,
+        text: 'Review retry policy before merge'
+      },
+      text: {
+        w: 240,
+        h: 43,
+        text: 'Example text',
+        fontSize: 28,
+        fontFamily: 'Virgil, "Comic Sans MS", "Segoe Print", cursive',
+        color: 'var(--theme-fg)'
+      },
+      link: {
+        w: 360,
+        h: CANVAS_NOTE_HEIGHT,
+        text: 'Design reference',
+        url: 'https://excalidraw.com'
+      }
+    };
+
+    return {
+      id: `${type}-${shortId}`,
+      type,
+      x: center.x,
+      y: center.y,
+      zIndex: getTopLayer() + 1,
+      ...defaults[type]
+    };
+  };
+
+  const addPanel = (type: AddNodeType, agentId?: string, position?: { x: number; y: number }) => {
+    if (isCanvasPrimitive(type)) {
+      const item = createCanvasItem(type, position);
+      patchSession((current) => ({
+        ...current,
+        canvasItems: [
+          ...(current.canvasItems || []),
+          { ...item, zIndex: getTopLayer(current) + 1 }
+        ]
+      }));
+      return;
+    }
+
+    const shortId = Math.random().toString(36).substring(2, 8);
+    const panelType = type === 'browser' ? 'chromium' : 'shell';
+    const instanceId = `${panelType}-${shortId}`;
+
+    let displayName = '';
+    let status: 'run' | 'wait' | 'on' | 'idle' = 'idle';
+    let logs = '';
+    let metadata: AgentPanel['metadata'] = {};
+
+    if (type === 'agent' && agentId) {
+      const agentDef = agents.find((a) => a.id === agentId);
+      if (!agentDef) return;
+
+      const baseName = agentDef.nm;
+      const sameAgentPanels = panelsRef.current.filter((p) => p.name.startsWith(baseName));
+      const instanceIndex = sameAgentPanels.length;
+      displayName = instanceIndex > 0 ? `${baseName} #${instanceIndex + 1}` : baseName;
+      status = agentDef.state === 'ACTIVE' ? 'run' : agentDef.state === 'IDLE' ? 'wait' : 'idle';
+      logs = MOCK_LOGS[agentDef.nm] || 'Agent initialized. Waiting for input...\n';
+      metadata = { initial_command: '' };
+    } else if (type === 'terminal') {
+      const sameTerminalPanels = panelsRef.current.filter((p) => p.type === 'shell');
+      displayName = `Terminal #${sameTerminalPanels.length + 1}`;
+      status = 'run';
+      metadata = { initial_command: '' };
+    } else if (type === 'browser') {
+      const sameBrowserPanels = panelsRef.current.filter((p) => p.type === 'chromium');
+      displayName = `Browser #${sameBrowserPanels.length + 1}`;
+      status = 'on';
+      metadata = { initial_target: 'https://www.google.com' };
+    }
+
+    if (panelType === 'shell') {
+      window.ipcRenderer.invoke('create-shell-session', {
+        id: instanceId,
+        cwd: project.pt,
+        initialCommand: metadata.initial_command || ''
+      }).then((res) => {
+        if (!res || !res.success) {
+          console.error('Failed to spawn backend native shell session:', instanceId);
+        }
+      });
+    }
+
+    patchSession((current) => {
+      const center = position || centerInViewport();
+      const newPanel: AgentPanel = {
+        id: instanceId,
+        name: displayName,
+        status,
+        logs,
+        type: panelType,
+        metadata,
+        colSpan: 3,
+        rowSpan: 1
+      };
+
+      const nextPanels = [...current.panels, newPanel];
+
+      return {
+        ...current,
+        panels: nextPanels,
+        layoutMode: 'manual',
+        selectedPanelId: newPanel.type === 'shell' ? newPanel.id : current.selectedPanelId,
+        layout: [
+          ...current.layout.filter((item) => current.panels.some((panel) => panel.id === item.i)),
+          {
+            i: newPanel.id,
+            x: center.x,
+            y: center.y,
+            w: newPanel.colSpan || 3,
+            h: newPanel.rowSpan || 1,
+            minW: 1,
+            minH: 1
+          }
+        ],
+        nodeLayers: {
+          ...(current.nodeLayers || {}),
+          [newPanel.id]: getTopLayer(current) + 1
+        }
+      };
+    });
+
+    if (type === 'terminal') {
+      setContextMenu(null);
+      setAddNodeMenu(null);
+      setAgentConfigPanelId(instanceId);
+      setAgentConfigRole('shell');
+      setAgentConfigProvider('codex');
+      setAgentConfigCommand('codex');
+      setAgentConfigName(displayName);
+      setAgentConfigError(null);
+    }
+  };
+
+  const removePanel = (panelId: string) => {
+    const panel = panelsRef.current.find((item) => item.id === panelId);
+
+    if (panel?.type === 'shell') {
+      window.ipcRenderer.invoke('kill-shell-session', panelId);
+    }
+
+    patchSession((current) => ({
+      ...current,
+      panels: current.panels.filter((panel) => panel.id !== panelId),
+      selectedPanelId: current.selectedPanelId === panelId ? null : current.selectedPanelId,
+      layout: current.layout.filter((item) => item.i !== panelId),
+      nodeLayers: Object.fromEntries(
+        Object.entries(current.nodeLayers || {}).filter(([nodeId]) => nodeId !== panelId)
+      ),
+      connections: (current.connections || []).filter((connection) => (
+        connection.fromId !== panelId && connection.toId !== panelId
+      ))
+    }));
+
+    if (connectionDraft?.fromId === panelId) {
+      setConnectionDraft(null);
+    }
+    setSelectedPanelIds((current) => current.filter((id) => id !== panelId));
+  };
+
+  const removeSelectedNodes = () => {
+    const panelIds = new Set(selectedPanelIds);
+    const itemIds = new Set(selectedCanvasItemIds);
+    if (!panelIds.size && !itemIds.size) return;
+
+    panelsRef.current.forEach((panel) => {
+      if (panelIds.has(panel.id) && panel.type === 'shell') {
+        window.ipcRenderer.invoke('kill-shell-session', panel.id);
+      }
+    });
+
+    patchSession((current) => ({
+      ...current,
+      panels: current.panels.filter((panel) => !panelIds.has(panel.id)),
+      selectedPanelId: current.selectedPanelId && panelIds.has(current.selectedPanelId) ? null : current.selectedPanelId,
+      layout: current.layout.filter((item) => !panelIds.has(item.i)),
+      nodeLayers: Object.fromEntries(
+        Object.entries(current.nodeLayers || {}).filter(([nodeId]) => !panelIds.has(nodeId))
+      ),
+      canvasItems: (current.canvasItems || []).filter((item) => !itemIds.has(item.id)),
+      connections: (current.connections || []).filter((connection) => (
+        !panelIds.has(connection.fromId) && !panelIds.has(connection.toId)
+      ))
+    }));
+    setSelectedPanelIds([]);
+    setSelectedCanvasItemIds([]);
+  };
+
+  const handleManualResize = (panelId: string, colSpan: number, rowSpan: number) => {
+    updatePanelSize(panelId, colSpan, rowSpan);
+  };
+
+  const updateCanvasItem = (itemId: string, patch: Partial<RuntimeCanvasItem>) => {
+    patchSession((current) => ({
+      ...current,
+      canvasItems: (current.canvasItems || []).map((item) => (
+        item.id === itemId ? { ...item, ...patch } : item
+      ))
+    }));
+  };
+
+  const removeCanvasItem = (itemId: string) => {
+    patchSession((current) => ({
+      ...current,
+      canvasItems: (current.canvasItems || []).filter((item) => item.id !== itemId)
+    }));
+    if (textConfigItemId === itemId) {
+      setTextConfigItemId(null);
+    }
+    setSelectedCanvasItemIds((current) => current.filter((id) => id !== itemId));
+  };
+
+  const bringNodeToFront = (nodeId: string, kind: 'panel' | 'item') => {
+    patchSession((current) => {
+      const nextLayer = getTopLayer(current) + 1;
+      if (kind === 'item') {
+        return {
+          ...current,
+          canvasItems: (current.canvasItems || []).map((item) => (
+            item.id === nodeId ? { ...item, zIndex: nextLayer } : item
+          ))
+        };
+      }
+
+      return {
+        ...current,
+        nodeLayers: {
+          ...(current.nodeLayers || {}),
+          [nodeId]: nextLayer
+        }
+      };
+    });
+  };
+
+  const sendNodeToBack = (nodeId: string, kind: 'panel' | 'item') => {
+    patchSession((current) => {
+      if (kind === 'item') {
+        return {
+          ...current,
+          canvasItems: (current.canvasItems || []).map((item) => (
+            item.id === nodeId ? { ...item, zIndex: 1 } : item
+          ))
+        };
+      }
+
+      return {
+        ...current,
+        nodeLayers: {
+          ...(current.nodeLayers || {}),
+          [nodeId]: 1
+        }
+      };
+    });
+  };
+
+  const createConnection = (fromId: string, toId: string) => {
+    const shortId = Math.random().toString(36).substring(2, 8);
+    patchSession((current) => ({
+      ...current,
+      connections: [
+        ...(current.connections || []),
+        {
+          id: `edge-${shortId}`,
+          fromId,
+          toId
+        }
+      ]
+    }));
+  };
+
+  const removeConnection = (connectionId: string) => {
+    patchSession((current) => ({
+      ...current,
+      connections: (current.connections || []).filter((connection) => connection.id !== connectionId)
+    }));
+  };
+
+  const clientToCanvasPoint = (clientX: number, clientY: number) => {
+    const rect = canvasViewportRef.current?.getBoundingClientRect();
+    if (!rect) return { x: NODE_START_X, y: NODE_START_Y };
+
+    return {
+      x: (clientX - rect.left - pan.x) / zoom,
+      y: (clientY - rect.top - pan.y) / zoom
+    };
+  };
+
+  const startConnectionDrag = (e: React.PointerEvent, fromId: string, frame: { x: number; y: number; w: number; h: number }) => {
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (draftAnimationRef.current !== null) {
+      cancelAnimationFrame(draftAnimationRef.current);
+      draftAnimationRef.current = null;
+    }
+
+    const startPoint = {
+      x: frame.x + frame.w,
+      y: frame.y + frame.h / 2
+    };
+    const now = performance.now();
+    draftMotionRef.current = {
+      ...startPoint,
+      targetX: startPoint.x,
+      targetY: startPoint.y,
+      velocityX: 0,
+      velocityY: 0,
+      time: now
+    };
+    connectionDragRef.current = {
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      moved: false
+    };
+    setConnectionDraft({ fromId, ...startPoint, velocityX: 0, velocityY: 0 });
+
+    const animateDraft = () => {
+      const state = draftMotionRef.current;
+      if (!state) {
+        draftAnimationRef.current = null;
+        return;
+      }
+
+      const frameTime = performance.now();
+      const delta = clamp((frameTime - state.time) / 16, 0.5, 2);
+      const spring = 0.16 * delta;
+      const damping = Math.pow(0.72, delta);
+      const gravity = 0.72 * delta;
+
+      const nextVelocityX = (state.velocityX + (state.targetX - state.x) * spring) * damping;
+      const nextVelocityY = (state.velocityY + (state.targetY - state.y) * spring + gravity) * damping;
+      const nextX = state.x + nextVelocityX * delta;
+      const nextY = state.y + nextVelocityY * delta;
+
+      draftMotionRef.current = {
+        ...state,
+        x: nextX,
+        y: nextY,
+        velocityX: nextVelocityX,
+        velocityY: nextVelocityY,
+        time: frameTime
+      };
+
+      setConnectionDraft({
+        fromId,
+        x: nextX,
+        y: nextY,
+        velocityX: nextVelocityX,
+        velocityY: nextVelocityY
+      });
+
+      draftAnimationRef.current = requestAnimationFrame(animateDraft);
+    };
+
+    draftAnimationRef.current = requestAnimationFrame(animateDraft);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const nextPoint = clientToCanvasPoint(moveEvent.clientX, moveEvent.clientY);
+      const drag = connectionDragRef.current;
+      if (drag && Math.hypot(moveEvent.clientX - drag.startClientX, moveEvent.clientY - drag.startClientY) > 8) {
+        drag.moved = true;
+      }
+
+      if (draftMotionRef.current) {
+        draftMotionRef.current = {
+          ...draftMotionRef.current,
+          targetX: nextPoint.x,
+          targetY: nextPoint.y
+        };
+      }
+    };
+
+    const handlePointerUp = (upEvent: PointerEvent) => {
+      const target = document
+        .elementFromPoint(upEvent.clientX, upEvent.clientY)
+        ?.closest('.runtime-canvas-node') as HTMLElement | null;
+      const toId = target?.dataset.panelId;
+      const didMove = connectionDragRef.current?.moved ?? false;
+
+      if (didMove && toId) {
+        createConnection(fromId, toId);
+      }
+
+      setConnectionDraft(null);
+      draftMotionRef.current = null;
+      connectionDragRef.current = null;
+      if (draftAnimationRef.current !== null) {
+        cancelAnimationFrame(draftAnimationRef.current);
+        draftAnimationRef.current = null;
+      }
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerup', handlePointerUp);
+    };
+
+    document.addEventListener('pointermove', handlePointerMove);
+    document.addEventListener('pointerup', handlePointerUp);
+  };
+
+  const startPanelDrag = (e: React.PointerEvent, panel: AgentPanel) => {
+    const target = e.target as HTMLElement | null;
+    if (e.button !== 0) return;
+    if (!target?.closest('.terminal-panel-drag-handle') || target.closest('button, input, form, webview')) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    const isGroupDrag = selectedNodeCount > 1 && selectedPanelIds.includes(panel.id);
+    const dragPanelIds = isGroupDrag ? [...selectedPanelIds] : [panel.id];
+    const dragItemIds = isGroupDrag ? [...selectedCanvasItemIds] : [];
+    if (isGroupDrag) {
+      handleSelectPanel(panel.id);
+    } else {
+      selectSinglePanel(panel.id);
+    }
+
+    const startPanelFrames = panelFrames
+      .filter(({ panel: framePanel }) => dragPanelIds.includes(framePanel.id))
+      .map(({ panel: framePanel, frame }) => ({ panel: framePanel, frame }));
+    const startItemFrames = canvasItems
+      .filter((item) => dragItemIds.includes(item.id))
+      .map((item) => ({ id: item.id, x: item.x, y: item.y }));
+    const startX = e.clientX;
+    const startY = e.clientY;
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const deltaX = (moveEvent.clientX - startX) / zoom;
+      const deltaY = (moveEvent.clientY - startY) / zoom;
+      const draggedLayoutItems = startPanelFrames.map(({ panel: framePanel, frame }) => ({
+        i: framePanel.id,
+        x: frame.x + deltaX,
+        y: frame.y + deltaY,
+        w: framePanel.colSpan || frame.spanW,
+        h: framePanel.rowSpan || frame.spanH,
+        minW: 1,
+        minH: 1
+      }));
+
+      patchSession((current) => ({
+        ...current,
+        layoutMode: 'manual',
+        layout: [
+          ...current.layout.filter((item) => !dragPanelIds.includes(item.i)),
+          ...draggedLayoutItems
+        ],
+        canvasItems: (current.canvasItems || []).map((item) => {
+          const startItem = startItemFrames.find((start) => start.id === item.id);
+          return startItem ? { ...item, x: startItem.x + deltaX, y: startItem.y + deltaY } : item;
+        })
+      }));
+    };
+
+    const handlePointerUp = () => {
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerup', handlePointerUp);
+    };
+
+    document.addEventListener('pointermove', handlePointerMove);
+    document.addEventListener('pointerup', handlePointerUp);
+  };
+
+  const startCanvasItemDrag = (e: React.PointerEvent, item: RuntimeCanvasItem) => {
+    const target = e.target as HTMLElement | null;
+    if (e.button !== 0) return;
+    if (target?.closest('button, input, textarea, a')) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    const isGroupDrag = selectedNodeCount > 1 && selectedCanvasItemIds.includes(item.id);
+    const dragPanelIds = isGroupDrag ? [...selectedPanelIds] : [];
+    const dragItemIds = isGroupDrag ? [...selectedCanvasItemIds] : [item.id];
+    if (!isGroupDrag) {
+      selectSingleCanvasItem(item.id);
+    }
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startItemFrames = canvasItems
+      .filter((canvasItem) => dragItemIds.includes(canvasItem.id))
+      .map((canvasItem) => ({ id: canvasItem.id, x: canvasItem.x, y: canvasItem.y }));
+    const startPanelFrames = panelFrames
+      .filter(({ panel: framePanel }) => dragPanelIds.includes(framePanel.id))
+      .map(({ panel: framePanel, frame }) => ({ panel: framePanel, frame }));
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const deltaX = (moveEvent.clientX - startX) / zoom;
+      const deltaY = (moveEvent.clientY - startY) / zoom;
+      const draggedLayoutItems = startPanelFrames.map(({ panel: framePanel, frame }) => ({
+        i: framePanel.id,
+        x: frame.x + deltaX,
+        y: frame.y + deltaY,
+        w: framePanel.colSpan || frame.spanW,
+        h: framePanel.rowSpan || frame.spanH,
+        minW: 1,
+        minH: 1
+      }));
+
+      patchSession((current) => ({
+        ...current,
+        layoutMode: dragPanelIds.length ? 'manual' : current.layoutMode,
+        layout: dragPanelIds.length
+          ? [
+              ...current.layout.filter((layoutItem) => !dragPanelIds.includes(layoutItem.i)),
+              ...draggedLayoutItems
+            ]
+          : current.layout,
+        canvasItems: (current.canvasItems || []).map((canvasItem) => {
+          const startItem = startItemFrames.find((start) => start.id === canvasItem.id);
+          return startItem ? { ...canvasItem, x: startItem.x + deltaX, y: startItem.y + deltaY } : canvasItem;
+        })
+      }));
+    };
+
+    const handlePointerUp = () => {
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerup', handlePointerUp);
+    };
+
+    document.addEventListener('pointermove', handlePointerMove);
+    document.addEventListener('pointerup', handlePointerUp);
+  };
+
+  const startCanvasItemResize = (e: React.PointerEvent, item: RuntimeCanvasItem) => {
+    if (e.button !== 0 || item.type !== 'text') return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    selectSingleCanvasItem(item.id);
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startW = item.w;
+    const startH = getTextDisplayHeight(item);
+
+    const handlePointerMove = (moveEvent: PointerEvent) => {
+      const nextW = Math.max(48, startW + (moveEvent.clientX - startX) / zoom);
+      const nextH = Math.max(
+        getTextDisplayHeight({ ...item, h: 0 }),
+        startH + (moveEvent.clientY - startY) / zoom
+      );
+
+      updateCanvasItem(item.id, {
+        w: nextW,
+        h: nextH
+      });
+    };
+
+    const handlePointerUp = () => {
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerup', handlePointerUp);
+    };
+
+    document.addEventListener('pointermove', handlePointerMove);
+    document.addEventListener('pointerup', handlePointerUp);
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    setAddNodeMenu(null);
+
+    if (e.ctrlKey) {
+      e.preventDefault();
+      const start = clientToCanvasPoint(e.clientX, e.clientY);
+      setSelectionRect({ startX: start.x, startY: start.y, x: start.x, y: start.y, w: 0, h: 0 });
+      setContextMenu(null);
+      return;
+    }
+
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.runtime-canvas-node, .runtime-canvas-item, button, input, textarea, webview')) return;
+
+    patchSession((current) => ({ ...current, selectedPanelId: null }));
+    setSelectedPanelIds([]);
+    setSelectedCanvasItemIds([]);
+    panDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      panX: pan.x,
+      panY: pan.y
+    };
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (selectionRect) {
+      e.preventDefault();
+      const next = clientToCanvasPoint(e.clientX, e.clientY);
+      const x = Math.min(selectionRect.startX, next.x);
+      const y = Math.min(selectionRect.startY, next.y);
+      const w = Math.abs(next.x - selectionRect.startX);
+      const h = Math.abs(next.y - selectionRect.startY);
+      const rect = { ...selectionRect, x, y, w, h };
+      setSelectionRect(rect);
+      setSelectedPanelIds(
+        panelFrames
+          .filter(({ frame }) => intersectsRect(frame, rect))
+          .map(({ panel }) => panel.id)
+      );
+      setSelectedCanvasItemIds(
+        canvasItemFrames
+          .filter(({ frame }) => intersectsRect(frame, rect))
+          .map(({ item }) => item.id)
+      );
+      return;
+    }
+
+    if (panDragRef.current) {
+      const drag = panDragRef.current;
+      setPan({
+        x: drag.panX + e.clientX - drag.startX,
+        y: drag.panY + e.clientY - drag.startY
+      });
+    }
+  };
+
+  const handleCanvasContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('.runtime-canvas-node, .runtime-canvas-item, button, input, textarea, webview')) return;
+
+    e.preventDefault();
+    const point = clientToCanvasPoint(e.clientX, e.clientY);
+    setTextConfigItemId(null);
+    setContextMenu(null);
+    setAddNodeMenu({ x: e.clientX, y: e.clientY, canvasX: point.x, canvasY: point.y });
+  };
+
+  const addNodeFromContextMenu = (type: 'terminal' | 'browser' | 'text') => {
+    if (!addNodeMenu) return;
+    addPanel(type, undefined, { x: addNodeMenu.canvasX, y: addNodeMenu.canvasY });
+    setAddNodeMenu(null);
+  };
+
+  const stopPan = () => {
+    panDragRef.current = null;
+    setSelectionRect(null);
+  };
+
+  const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    setZoom((current) => clamp(current - e.deltaY * 0.001, 0.35, 1.75));
+  };
+
+  const panelFrameById = new Map(panelFrames.map(({ panel, frame }) => [panel.id, frame]));
+
+  const getBestAnchor = (
+    frame: { x: number; y: number; w: number; h: number },
+    target: { x: number; y: number },
+    offset = 0
+  ) => {
+    const anchors = [
+      { side: 'left', x: frame.x, y: frame.y + frame.h / 2 + offset },
+      { side: 'right', x: frame.x + frame.w, y: frame.y + frame.h / 2 + offset },
+      { side: 'top', x: frame.x + frame.w / 2 + offset, y: frame.y },
+      { side: 'bottom', x: frame.x + frame.w / 2 + offset, y: frame.y + frame.h }
+    ];
+
+    return anchors
+      .map((anchor) => ({
+        ...anchor,
+        distance: Math.hypot(anchor.x - target.x, anchor.y - target.y)
+      }))
+      .sort((a, b) => a.distance - b.distance)[0];
+  };
+
+  const getConnectionAnchors = (connection: RuntimeConnection, connectionIndex: number) => {
+    const from = panelFrameById.get(connection.fromId);
+    const to = panelFrameById.get(connection.toId);
+    if (!from || !to) return null;
+
+    if (connection.fromId === connection.toId) {
+      const offset = 18 + (connectionIndex % 4) * 16;
+      return {
+        loop: true,
+        x1: from.x + from.w,
+        y1: from.y + 62 + offset,
+        x2: from.x + from.w,
+        y2: from.y + 118 + offset,
+        width: 130 + (connectionIndex % 3) * 34
+      };
+    }
+
+    const offset = ((connectionIndex % 5) - 2) * 12;
+    const fromCenter = { x: from.x + from.w / 2, y: from.y + from.h / 2 };
+    const toCenter = { x: to.x + to.w / 2, y: to.y + to.h / 2 };
+    const fromAnchor = getBestAnchor(from, toCenter, offset);
+    const toAnchor = getBestAnchor(to, fromCenter, -offset);
+
+    return {
+      loop: false,
+      x1: fromAnchor.x,
+      y1: fromAnchor.y,
+      x2: toAnchor.x,
+      y2: toAnchor.y
+    };
+  };
+
+  const getRopePathBetweenPoints = (x1: number, y1: number, x2: number, y2: number) => {
+    const distance = Math.hypot(x2 - x1, y2 - y1);
+    const sag = clamp(distance * 0.14, 28, 170);
+    const tension = clamp(Math.abs(x2 - x1) * 0.35, 80, 260);
+    const direction = x2 >= x1 ? 1 : -1;
+
+    return `M ${x1} ${y1} C ${x1 + tension * direction} ${y1 + sag}, ${x2 - tension * direction} ${y2 + sag}, ${x2} ${y2}`;
+  };
+
+  const getElasticRopePathBetweenPoints = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    velocityX: number,
+    velocityY: number
+  ) => {
+    const distance = Math.hypot(x2 - x1, y2 - y1);
+    const speed = Math.hypot(velocityX, velocityY);
+    const sag = clamp(distance * 0.18 + speed * 0.55, 34, 240);
+    const tension = clamp(Math.abs(x2 - x1) * 0.36, 88, 290);
+    const direction = x2 >= x1 ? 1 : -1;
+    const lateralLag = clamp(-velocityX * 0.42, -150, 150);
+    const verticalLag = clamp(-velocityY * 0.36, -110, 110);
+
+    return `M ${x1} ${y1} C ${x1 + tension * direction + lateralLag * 0.35} ${y1 + sag + verticalLag * 0.55}, ${x2 - tension * direction + lateralLag} ${y2 + sag + verticalLag}, ${x2} ${y2}`;
+  };
+
+  const getRopePath = (connection: RuntimeConnection, connectionIndex: number) => {
+    const anchors = getConnectionAnchors(connection, connectionIndex);
+    if (!anchors) return null;
+
+    if (anchors.loop) {
+      const loopWidth = anchors.width ?? 130;
+      return `M ${anchors.x1} ${anchors.y1} C ${anchors.x1 + loopWidth} ${anchors.y1 - 26}, ${anchors.x2 + loopWidth} ${anchors.y2 + 74}, ${anchors.x2} ${anchors.y2}`;
+    }
+
+    return getRopePathBetweenPoints(anchors.x1, anchors.y1, anchors.x2, anchors.y2);
+  };
+
+  const getDraftPath = () => {
+    if (!connectionDraft) return null;
+
+    const frame = panelFrameById.get(connectionDraft.fromId);
+    if (!frame) return null;
+
+    return getElasticRopePathBetweenPoints(
+      frame.x + frame.w,
+      frame.y + frame.h / 2,
+      connectionDraft.x,
+      connectionDraft.y,
+      connectionDraft.velocityX,
+      connectionDraft.velocityY
+    );
+  };
+
+  return (
+    <div className="flex flex-col h-full overflow-hidden relative bg-transparent">
+      <Titlebar />
+      <Topbar
+        activeTab="runtime"
+        onTabChange={onNavigate}
+        mode="workspace"
+        agents={agents}
+        activePanelsCount={session.panels.length}
+        totalPanelsCount={totalPanelsCount}
+        onAddPanel={addPanel}
+        activeProject={project}
+        onCloseProject={onCloseProject}
+        speechActive={speechListening}
+        speechSupported={speechSupported}
+        speechEnabled={speechEnabled}
+        onToggleSpeech={handleToggleSpeech}
+      />
+      <CenterAlert message={speechOverlay?.message} variant={speechOverlay?.variant} />
+
+      <div className="h-[42px] shrink-0 border-b border-line flex items-center px-6 text-[10px] tracking-[0.1em] uppercase bg-panel/40 overflow-x-auto no-scrollbar">
+        <div className="flex flex-col gap-0.5 min-w-fit">
+          <span className="text-fg-dim">Project</span>
+          <span className="text-accent font-medium tracking-[0.05em]">{project.nm}</span>
+        </div>
+        <div className="w-[1px] h-[24px] bg-line mx-6 shrink-0" />
+
+        <div className="flex flex-col gap-0.5 min-w-fit">
+          <span className="text-fg-dim">Directory</span>
+          <span className="text-fg font-mono tracking-normal normal-case">{project.pt}</span>
+        </div>
+        <div className="w-[1px] h-[24px] bg-line mx-6 shrink-0" />
+
+        <div className="flex flex-col gap-0.5 min-w-fit">
+          <span className="text-fg-dim">Canvas</span>
+          <span className="text-fg tracking-[0.05em]">{session.panels.length + canvasItems.length} nodes</span>
+        </div>
+        <div className="w-[1px] h-[24px] bg-line mx-6 shrink-0" />
+
+        <div className="flex flex-col gap-0.5 min-w-fit">
+          <span className="text-fg-dim">Status</span>
+          <span className="text-fg flex items-center tracking-[0.05em]">
+            <span className={`inline-block w-1.5 h-1.5 rounded-full mr-1.5 ${session.panels.length > 0 ? 'bg-accent shadow-[0_0_8px_var(--theme-accent)]' : 'bg-fg-dim'}`} />
+            {session.panels.length > 0 ? 'active runtime' : 'idle'}
+          </span>
+        </div>
+
+        <div className="flex-1" />
+
+        <div className="flex items-center gap-2 shrink-0 no-drag">
+          <button className="h-[24px] w-[28px] border border-line-2 text-fg-mid hover:text-fg hover:border-line bg-panel/30" onClick={() => setZoom((value) => clamp(value - 0.08, 0.35, 1.75))}>-</button>
+          <button className="h-[24px] min-w-[58px] border border-line-2 text-accent bg-accent/5" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</button>
+          <button className="h-[24px] w-[28px] border border-line-2 text-fg-mid hover:text-fg hover:border-line bg-panel/30" onClick={() => setZoom((value) => clamp(value + 0.08, 0.35, 1.75))}>+</button>
+        </div>
+      </div>
+
+      <div
+        ref={canvasViewportRef}
+        className="flex-1 min-h-0 relative overflow-hidden cursor-grab active:cursor-grabbing runtime-canvas-viewport"
+        onPointerDown={handleCanvasPointerDown}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerUp={stopPan}
+        onPointerLeave={stopPan}
+        onWheel={handleCanvasWheel}
+        onContextMenu={handleCanvasContextMenu}
+      >
+        <div
+          className="absolute left-0 top-0 runtime-canvas-surface"
+          style={{
+            width: CANVAS_WIDTH,
+            height: CANVAS_HEIGHT,
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: '0 0'
+          }}
+        >
+          <svg className="absolute inset-0 w-full h-full pointer-events-none overflow-visible">
+            {connections.map((connection, index) => {
+              const path = getRopePath(connection, index);
+              const anchors = getConnectionAnchors(connection, index);
+              if (!path) return null;
+
+              return (
+                <g key={connection.id}>
+                  <path
+                    d={path}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth="18"
+                    strokeLinecap="round"
+                    className="runtime-rope-hit pointer-events-auto"
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      removeConnection(connection.id);
+                    }}
+                  />
+                  <path
+                    d={path}
+                    fill="none"
+                    stroke="rgba(0,0,0,0.62)"
+                    strokeWidth="4.8"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    className="runtime-rope"
+                    d={path}
+                    fill="none"
+                    stroke="color-mix(in srgb, var(--theme-accent) 58%, var(--theme-fg-mid) 42%)"
+                    strokeOpacity="0.92"
+                    strokeWidth="2.15"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d={path}
+                    fill="none"
+                    stroke="rgba(255,255,255,0.28)"
+                    strokeWidth="0.7"
+                    strokeLinecap="round"
+                  />
+                  {anchors && (
+                    <>
+                      <circle cx={anchors.x1} cy={anchors.y1} r="4" fill="var(--theme-panel)" stroke="var(--theme-accent)" strokeWidth="1.2" />
+                      <circle cx={anchors.x2} cy={anchors.y2} r="4" fill="var(--theme-panel)" stroke="var(--theme-accent)" strokeWidth="1.2" />
+                    </>
+                  )}
+                </g>
+              );
+            })}
+            {(() => {
+              const draftPath = getDraftPath();
+              if (!draftPath) return null;
+
+              return (
+                <g className="runtime-rope-draft">
+                  <path
+                    d={draftPath}
+                    fill="none"
+                    stroke="rgba(0,0,0,0.48)"
+                    strokeWidth="4.8"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d={draftPath}
+                    fill="none"
+                    stroke="var(--theme-accent)"
+                    strokeOpacity="0.78"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                  />
+                </g>
+              );
+            })()}
+          </svg>
+
+          {selectionRect && (
+            <div
+              className="runtime-selection-rect absolute"
+              style={{
+                left: selectionRect.x,
+                top: selectionRect.y,
+                width: selectionRect.w,
+                height: selectionRect.h,
+                zIndex: 9999
+              }}
+            />
+          )}
+
+          {canvasItems.map((item) => {
+            const itemHeight = item.type === 'text' ? getTextDisplayHeight(item) : item.h;
+            const isSelectedItem = selectedCanvasItemIds.includes(item.id);
+
+            return (
+              <div
+                key={item.id}
+                className={`runtime-canvas-item absolute ${
+                  item.type === 'comment'
+                    ? 'border bg-warn/10 border-warn/30'
+                    : item.type === 'link'
+                      ? 'border bg-accent/8 border-accent/35'
+                      : 'runtime-text-node'
+                } ${isSelectedItem ? 'is-selected' : ''}`}
+                style={{ left: item.x, top: item.y, width: item.w, height: itemHeight, zIndex: item.zIndex || 1 }}
+                onPointerDown={(e) => startCanvasItemDrag(e, item)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (item.type === 'text') {
+                    selectSingleCanvasItem(item.id);
+                    setTextConfigItemId(item.id);
+                    return;
+                  }
+                  handleContextMenu(e, item.id, 'item');
+                }}
+              >
+              {item.type === 'text' ? (
+                <>
+                  <div
+                    className="runtime-text-display p-1 select-none normal-case tracking-normal"
+                    style={{
+                      height: '100%',
+                      color: item.color || 'var(--theme-fg)',
+                      fontSize: item.fontSize || 28,
+                      fontFamily: item.fontFamily || 'Virgil, "Comic Sans MS", "Segoe Print", cursive',
+                      lineHeight: 1.16
+                    }}
+                  >
+                    {item.text}
+                  </div>
+                  <button
+                    className="runtime-text-resize absolute -right-[7px] -bottom-[7px] h-[14px] w-[14px] border border-line-2 bg-panel"
+                    onPointerDown={(event) => startCanvasItemResize(event, item)}
+                    title="Resize text"
+                  />
+                </>
+              ) : (
+                <>
+                  <div className="h-[24px] border-b border-line/70 px-2.5 flex items-center gap-2 text-[9px] tracking-[0.16em] uppercase text-fg-dim select-none">
+                    <span className={item.type === 'comment' ? 'text-warn' : 'text-accent'}>
+                      {item.type}
+                    </span>
+                    <span className="text-fg-faint font-mono tracking-normal">[{item.id}]</span>
+                    <div className="flex-1" />
+                    <button className="text-fg-dim hover:text-err" onClick={() => removeCanvasItem(item.id)}>x</button>
+                  </div>
+                  <div className="p-3">
+                    <textarea
+                      value={item.text}
+                      onChange={(event) => updateCanvasItem(item.id, { text: event.target.value })}
+                      className="w-full min-h-[66px] resize-none bg-transparent border-none outline-none text-fg text-[12px] leading-relaxed font-mono normal-case tracking-normal"
+                    />
+                    {item.type === 'link' && (
+                      <div className="mt-2 flex gap-2">
+                        <input
+                          value={item.url || ''}
+                          onChange={(event) => updateCanvasItem(item.id, { url: event.target.value })}
+                          className="flex-1 bg-panel/40 border border-line-2 px-2 py-1 text-[10px] text-accent outline-none font-mono normal-case tracking-normal"
+                        />
+                        <button
+                          className="px-2 border border-accent/30 text-accent bg-accent/10 text-[9px] uppercase"
+                          onClick={() => item.url && window.open(item.url, '_blank')}
+                        >
+                          open
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+            );
+          })}
+
+          {panelFrames.map(({ panel, frame }) => (
+            <div
+              key={panel.id}
+              className={`runtime-canvas-node absolute ${selectedPanelIds.includes(panel.id) ? 'is-multi-selected' : ''}`}
+              data-panel-id={panel.id}
+              style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h, zIndex: getNodeLayer(panel.id) }}
+              onPointerDownCapture={(e) => startPanelDrag(e, panel)}
+              onContextMenu={(e) => handleContextMenu(e, panel.id, 'panel')}
+            >
+              <button
+                type="button"
+                title={`Drag to connect from ${panel.name}`}
+                data-panel-id={panel.id}
+                className={`runtime-connect-handle absolute top-1/2 -right-[18px] z-30 h-[22px] w-[22px] -translate-y-1/2 border bg-panel text-[12px] leading-none flex items-center justify-center cursor-crosshair ${
+                  connectionDraft?.fromId === panel.id
+                    ? 'border-accent text-accent bg-accent/10'
+                    : 'border-line-2 text-fg-mid hover:border-accent hover:text-accent'
+                }`}
+                onPointerDown={(event) => {
+                  startConnectionDrag(event, panel.id, frame);
+                }}
+              />
+              <TerminalPanel
+                panel={panel}
+                isSelected={session.selectedPanelId === panel.id || selectedPanelIds.includes(panel.id)}
+                onClose={removePanel}
+                onToggleSize={handleToggleSize}
+                onUpdateSpans={updatePanelSize}
+                onManualResize={handleManualResize}
+                onSelectPanel={handleSelectPanel}
+                onContextMenu={(e) => handleContextMenu(e, panel.id)}
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="h-[28px] shrink-0 border-t border-line flex items-center px-[14px] bg-panel text-[10px] tracking-[0.18em] uppercase">
+        <span className="text-fg-dim flex items-center select-none">
+          <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent mr-1.5 shadow-[0_0_8px_var(--theme-accent)]" />
+          {project.nm}
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onCloseProject && onCloseProject();
+            }}
+            title="Close project"
+            className="text-[9.5px] text-accent hover:text-err ml-2 cursor-pointer bg-transparent border-none p-0 flex items-center justify-center font-mono leading-none tracking-normal normal-case hover:underline"
+          >
+            [CLOSE]
+          </button>
+        </span>
+        <span className="text-fg-dim ml-6">
+          NODES <b className="text-fg font-normal ml-1.5">{session.panels.length + canvasItems.length}</b>
+        </span>
+
+        <div className="w-[1px] h-[14px] bg-line mx-5 shrink-0" />
+
+        <div className="flex-1" />
+        <span className="text-fg-dim mr-6">DRAG CANVAS PAN</span>
+        <span className="text-accent">ZOOM {Math.round(zoom * 100)}%</span>
+      </div>
+
+      {agentConfigPanel && (
+        <div
+          className="fixed inset-0 z-[60] bg-panel/35 flex items-center justify-center"
+          onMouseDown={() => !agentConfigBusy && setAgentConfigPanelId(null)}
+        >
+          <div
+            className="w-[420px] max-w-[calc(100vw-32px)] bg-panel border border-line p-4 shadow-2xl"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-line pb-3 mb-4">
+              <div className="min-w-0">
+                <div className="text-[10px] tracking-[0.18em] uppercase text-fg-mid">Configure terminal</div>
+                <div className="text-[9px] text-fg-dim font-mono mt-1 truncate">{agentConfigPanel.id}</div>
+              </div>
+              <button
+                className="text-[11px] text-fg-dim hover:text-accent font-mono disabled:opacity-40"
+                onClick={() => setAgentConfigPanelId(null)}
+                disabled={agentConfigBusy}
+              >
+                CLOSE
+              </button>
+            </div>
+
+            <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Name</label>
+            <input
+              value={agentConfigName}
+              onChange={(event) => setAgentConfigName(event.target.value)}
+              className="w-full bg-panel/40 border border-line-2 px-2.5 py-2 text-[12px] text-fg outline-none focus:border-accent mb-4"
+            />
+
+            <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Role</label>
+            <div className="grid grid-cols-3 border border-line-2 mb-4">
+              {(['shell', 'worker', 'orchestrator'] as AgentRuntimeRole[]).map((role) => (
+                <button
+                  key={role}
+                  onClick={() => changeAgentRole(role)}
+                  className={`h-9 text-[9px] font-mono tracking-[0.12em] uppercase border-r border-line-2 last:border-r-0 transition-colors ${
+                    agentConfigRole === role ? 'bg-accent/15 text-accent' : 'text-fg-dim hover:text-fg hover:bg-panel-2'
+                  }`}
+                >
+                  {role}
+                </button>
+              ))}
+            </div>
+
+            {agentConfigRole !== 'shell' && (
+              <>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-[9px] tracking-[0.16em] uppercase text-fg-dim">Provider</label>
+                  {agentConfigRole === 'orchestrator' && (
+                    <span className="text-[8px] text-accent border border-accent/30 px-1.5 py-0.5 font-mono uppercase">MCP enabled</span>
+                  )}
+                </div>
+                <select
+                  value={agentConfigProvider}
+                  onChange={(event) => changeAgentProvider(event.target.value as AgentProvider)}
+                  disabled={agentConfigRole === 'orchestrator'}
+                  className="w-full bg-panel/40 border border-line-2 px-2.5 py-2 text-[12px] text-fg outline-none focus:border-accent mb-4 disabled:text-fg-dim"
+                >
+                  {AGENT_PROVIDER_OPTIONS.map((provider) => (
+                    <option key={provider.value} value={provider.value}>{provider.label}</option>
+                  ))}
+                </select>
+
+                <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Command</label>
+                <input
+                  value={agentConfigCommand}
+                  onChange={(event) => setAgentConfigCommand(event.target.value)}
+                  placeholder={agentConfigProvider === 'custom' ? 'agent command' : undefined}
+                  className="w-full bg-panel/40 border border-line-2 px-2.5 py-2 text-[12px] text-fg outline-none focus:border-accent font-mono"
+                />
+              </>
+            )}
+
+            {agentConfigError && (
+              <div className="mt-3 border-l-2 border-err pl-2 text-[10px] text-err font-mono normal-case">
+                {agentConfigError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-4 mt-4 border-t border-line">
+              <button
+                className="px-3 py-1.5 text-[10px] text-fg-dim hover:text-fg border border-line-2 disabled:opacity-40"
+                onClick={() => setAgentConfigPanelId(null)}
+                disabled={agentConfigBusy}
+              >
+                CANCEL
+              </button>
+              <button
+                className="min-w-[88px] px-3 py-1.5 text-[10px] text-accent hover:bg-accent/10 border border-accent/35 disabled:opacity-40"
+                onClick={saveAgentConfiguration}
+                disabled={agentConfigBusy}
+              >
+                {agentConfigBusy ? 'STARTING...' : 'APPLY'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {textConfigItem && (
+        <div
+          className="fixed inset-0 z-[60] bg-panel/35 flex items-center justify-center"
+          onMouseDown={() => setTextConfigItemId(null)}
+        >
+          <div
+            className="w-[360px] bg-panel border border-line p-4 shadow-2xl"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-line pb-3 mb-4">
+              <span className="text-[10px] tracking-[0.18em] uppercase text-fg-mid">Text style</span>
+              <button
+                className="text-[11px] text-fg-dim hover:text-accent font-mono"
+                onClick={() => setTextConfigItemId(null)}
+              >
+                CLOSE
+              </button>
+            </div>
+
+            <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Text</label>
+            <textarea
+              value={textConfigItem.text}
+              onChange={(event) => updateCanvasItem(textConfigItem.id, { text: event.target.value })}
+              className="w-full min-h-[86px] resize-none bg-panel/40 border border-line-2 px-2 py-2 text-[12px] text-fg outline-none mb-4 normal-case tracking-normal"
+            />
+
+            <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Font</label>
+            <select
+              value={textConfigItem.fontFamily || TEXT_FONT_OPTIONS[0].value}
+              onChange={(event) => updateCanvasItem(textConfigItem.id, { fontFamily: event.target.value })}
+              className="w-full bg-panel/40 border border-line-2 px-2 py-2 text-[12px] text-fg outline-none mb-4"
+            >
+              {TEXT_FONT_OPTIONS.map((font) => (
+                <option key={font.label} value={font.value}>{font.label}</option>
+              ))}
+            </select>
+
+            <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Size</label>
+            <div className="flex items-center gap-2 mb-4">
+              <button
+                className="h-8 w-8 border border-line-2 text-fg-mid hover:text-accent hover:border-accent"
+                onClick={() => updateCanvasItem(textConfigItem.id, { fontSize: clamp((textConfigItem.fontSize || 28) - 2, 10, 96) })}
+              >
+                -
+              </button>
+              <input
+                type="number"
+                min={10}
+                max={96}
+                value={textConfigItem.fontSize || 28}
+                onChange={(event) => updateCanvasItem(textConfigItem.id, { fontSize: clamp(Number(event.target.value) || 28, 10, 96) })}
+                className="flex-1 bg-panel/40 border border-line-2 px-2 py-2 text-[12px] text-fg outline-none font-mono"
+              />
+              <button
+                className="h-8 w-8 border border-line-2 text-fg-mid hover:text-accent hover:border-accent"
+                onClick={() => updateCanvasItem(textConfigItem.id, { fontSize: clamp((textConfigItem.fontSize || 28) + 2, 10, 96) })}
+              >
+                +
+              </button>
+            </div>
+
+            <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Color</label>
+            <div className="flex items-center gap-2 mb-4">
+              {TEXT_COLOR_OPTIONS.map((color) => (
+                <button
+                  key={color}
+                  className="h-8 w-8 border border-line-2 hover:border-accent"
+                  style={{ background: color }}
+                  onClick={() => updateCanvasItem(textConfigItem.id, { color })}
+                />
+              ))}
+              <input
+                type="color"
+                value={textConfigItem.color?.startsWith('#') ? textConfigItem.color : '#ffffff'}
+                onChange={(event) => updateCanvasItem(textConfigItem.id, { color: event.target.value })}
+                className="h-8 w-10 bg-transparent border border-line-2 p-0"
+              />
+            </div>
+
+            <div className="flex items-center justify-between pt-3 border-t border-line">
+              <button
+                className="px-3 py-1.5 text-[10px] text-err hover:bg-err/10 border border-err/25"
+                onClick={() => removeCanvasItem(textConfigItem.id)}
+              >
+                DELETE
+              </button>
+              <button
+                className="px-3 py-1.5 text-[10px] text-accent hover:bg-accent/10 border border-accent/35"
+                onClick={() => setTextConfigItemId(null)}
+              >
+                DONE
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {addNodeMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-50 bg-transparent"
+            onClick={() => setAddNodeMenu(null)}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setAddNodeMenu(null);
+            }}
+          />
+          <div
+            className="fixed z-50 min-w-[180px] bg-panel border border-line py-1.5 rounded-[2px] shadow-2xl text-left"
+            style={{ top: addNodeMenu.y, left: addNodeMenu.x }}
+          >
+            <button
+              onClick={() => addNodeFromContextMenu('terminal')}
+              className="w-full text-left px-3.5 py-2 hover:bg-accent-ghost/20 hover:text-accent text-[9.5px] font-mono tracking-wide transition-colors uppercase border-none bg-transparent cursor-pointer flex items-center gap-2"
+            >
+              $ New Terminal
+            </button>
+            <button
+              onClick={() => addNodeFromContextMenu('browser')}
+              className="w-full text-left px-3.5 py-2 hover:bg-accent-ghost/20 hover:text-accent text-[9.5px] font-mono tracking-wide transition-colors uppercase border-none bg-transparent cursor-pointer flex items-center gap-2"
+            >
+              @ New Browser
+            </button>
+            <button
+              onClick={() => addNodeFromContextMenu('text')}
+              className="w-full text-left px-3.5 py-2 hover:bg-accent-ghost/20 hover:text-accent text-[9.5px] font-mono tracking-wide transition-colors uppercase border-none bg-transparent cursor-pointer flex items-center gap-2"
+            >
+              T Text
+            </button>
+          </div>
+        </>
+      )}
+
+      {contextMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-50 bg-transparent"
+            onClick={() => setContextMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setContextMenu(null);
+            }}
+          />
+          <div
+            className="fixed z-50 min-w-[140px] bg-panel border border-line p-1 shadow-2xl flex flex-col gap-0.5"
+            style={{ top: contextMenu.y, left: contextMenu.x }}
+          >
+            {contextMenu.kind === 'selection' ? (
+              <button
+                onClick={() => {
+                  removeSelectedNodes();
+                  setContextMenu(null);
+                }}
+                className="w-full text-left px-3 py-1.5 text-[10px] text-err hover:bg-err/10 rounded-[1px] font-mono tracking-wider transition-colors cursor-pointer"
+              >
+                CLOSE SELECTED ({selectedNodeCount})
+              </button>
+            ) : (
+              <>
+                {contextMenu.kind === 'panel' && contextMenuPanel?.type === 'shell' && (
+                  <>
+                    <button
+                      onClick={() => openAgentConfiguration(contextMenu.nodeId)}
+                      className="w-full text-left px-3 py-1.5 text-[10px] text-accent hover:bg-accent/10 rounded-[1px] font-mono tracking-wider transition-colors cursor-pointer"
+                    >
+                      CONFIGURE AGENT
+                    </button>
+                    <div className="h-[1px] bg-line my-1" />
+                  </>
+                )}
+                <button
+                  onClick={() => {
+                    if (contextMenu.kind === 'selection') return;
+                    bringNodeToFront(contextMenu.nodeId, contextMenu.kind);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-[10px] text-fg-mid hover:text-accent hover:bg-accent/10 rounded-[1px] font-mono tracking-wider transition-colors cursor-pointer"
+                >
+                  BRING TO FRONT
+                </button>
+                <button
+                  onClick={() => {
+                    if (contextMenu.kind === 'selection') return;
+                    sendNodeToBack(contextMenu.nodeId, contextMenu.kind);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-[10px] text-fg-mid hover:text-accent hover:bg-accent/10 rounded-[1px] font-mono tracking-wider transition-colors cursor-pointer"
+                >
+                  SEND TO BACK
+                </button>
+                <div className="h-[1px] bg-line my-1" />
+                <button
+                  onClick={() => {
+                    if (contextMenu.kind === 'panel') {
+                      removePanel(contextMenu.nodeId);
+                    } else {
+                      removeCanvasItem(contextMenu.nodeId);
+                    }
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-[10px] text-err hover:bg-err/10 rounded-[1px] font-mono tracking-wider transition-colors cursor-pointer"
+                >
+                  DELETE NODE
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

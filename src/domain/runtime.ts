@@ -1,0 +1,101 @@
+import { z } from 'zod';
+import type { LayoutItem } from 'react-grid-layout';
+
+export const AgentRuntimeRoleSchema = z.enum(['shell', 'worker', 'orchestrator']);
+export type AgentRuntimeRole = z.infer<typeof AgentRuntimeRoleSchema>;
+
+export const AgentProviderSchema = z.enum(['codex', 'claude', 'opencode', 'kimi', 'custom']);
+export type AgentProvider = z.infer<typeof AgentProviderSchema>;
+
+export const RuntimePanelSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  status: z.enum(['run', 'wait', 'on', 'idle']),
+  logs: z.string(),
+  type: z.enum(['shell', 'chromium']),
+  metadata: z.object({
+    initial_command: z.string().optional(),
+    initial_target: z.string().optional(),
+    os: z.string().optional(),
+    runtime_role: AgentRuntimeRoleSchema.optional(),
+    agent_provider: AgentProviderSchema.optional(),
+    agent_command: z.string().optional()
+  }),
+  span: z.enum(['normal', 'wide', 'tall', 'full']).optional(),
+  colSpan: z.number().int().positive().optional(),
+  rowSpan: z.number().int().positive().optional(),
+  customized: z.boolean().optional()
+});
+export type RuntimePanel = z.infer<typeof RuntimePanelSchema>;
+
+export const RuntimeCanvasItemSchema = z.object({
+  id: z.string().min(1),
+  type: z.enum(['comment', 'text', 'link']),
+  x: z.number().finite(),
+  y: z.number().finite(),
+  w: z.number().positive().finite(),
+  h: z.number().positive().finite(),
+  text: z.string(),
+  url: z.string().optional(),
+  zIndex: z.number().finite().optional(),
+  fontSize: z.number().positive().finite().optional(),
+  fontFamily: z.string().optional(),
+  color: z.string().optional()
+});
+export type RuntimeCanvasItem = z.infer<typeof RuntimeCanvasItemSchema>;
+
+export const RuntimeConnectionSchema = z.object({
+  id: z.string().min(1),
+  fromId: z.string().min(1),
+  toId: z.string().min(1)
+}).refine((connection) => connection.fromId !== connection.toId, {
+  message: 'A runtime connection cannot target its own source node.'
+});
+export type RuntimeConnection = z.infer<typeof RuntimeConnectionSchema>;
+
+export const RuntimeLayoutItemSchema = z.object({
+  i: z.string().min(1),
+  x: z.number().finite(),
+  y: z.number().finite(),
+  w: z.number().positive().finite(),
+  h: z.number().positive().finite(),
+  minW: z.number().positive().finite().optional(),
+  minH: z.number().positive().finite().optional(),
+  maxW: z.number().positive().finite().optional(),
+  maxH: z.number().positive().finite().optional(),
+  static: z.boolean().optional(),
+  isDraggable: z.boolean().optional(),
+  isResizable: z.boolean().optional()
+}).passthrough();
+
+export const RuntimeSessionSchema = z.object({
+  panels: z.array(RuntimePanelSchema),
+  layout: z.array(RuntimeLayoutItemSchema),
+  layoutMode: z.enum(['auto', 'manual']),
+  selectedPanelId: z.string().nullable(),
+  canvasItems: z.array(RuntimeCanvasItemSchema).optional(),
+  connections: z.array(RuntimeConnectionSchema).optional(),
+  nodeLayers: z.record(z.number().finite()).optional()
+});
+export interface RuntimeSession {
+  panels: RuntimePanel[];
+  layout: LayoutItem[];
+  layoutMode: 'auto' | 'manual';
+  selectedPanelId: string | null;
+  canvasItems?: RuntimeCanvasItem[];
+  connections?: RuntimeConnection[];
+  nodeLayers?: Record<string, number>;
+}
+
+export const PersistedRuntimeSessionSchema = z.object({
+  schemaVersion: z.literal(1),
+  projectPath: z.string().min(1),
+  updatedAt: z.string().datetime(),
+  session: RuntimeSessionSchema
+});
+export interface PersistedRuntimeSession {
+  schemaVersion: 1;
+  projectPath: string;
+  updatedAt: string;
+  session: RuntimeSession;
+}
