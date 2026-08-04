@@ -330,7 +330,20 @@ type ShellAgentConfiguration = {
 const AGENT_RUNTIME_ROLES: AgentRuntimeRole[] = ['shell', 'worker', 'orchestrator']
 const AGENT_PROVIDERS: AgentProvider[] = ['codex', 'claude', 'opencode', 'kimi', 'custom']
 
-const ORCHESTRATOR_MCP_TOOLS = [
+const MISSION_MCP_TOOLS = [
+  'terminus_missions_list',
+  'terminus_mission_get',
+  'terminus_mission_create',
+  'terminus_mission_update',
+  'terminus_mission_get_active',
+  'terminus_mission_set_active',
+  'terminus_mission_transition',
+  'terminus_mission_task_create',
+  'terminus_mission_task_update',
+  'terminus_mission_submit_report'
+]
+
+const RUNTIME_MCP_TOOLS = [
   'terminus_runtime_capabilities',
   'terminus_runtime_list_panels',
   'terminus_graph_list_connected',
@@ -357,18 +370,11 @@ const ORCHESTRATOR_MCP_TOOLS = [
   'terminus_browser_back',
   'terminus_browser_forward',
   'terminus_browser_screenshot',
-  'terminus_browser_get_console',
-  'terminus_missions_list',
-  'terminus_mission_get',
-  'terminus_mission_create',
-  'terminus_mission_update',
-  'terminus_mission_get_active',
-  'terminus_mission_set_active',
-  'terminus_mission_transition',
-  'terminus_mission_task_create',
-  'terminus_mission_task_update',
-  'terminus_mission_submit_report'
+  'terminus_browser_get_console'
 ]
+
+const ORCHESTRATOR_MCP_TOOLS = [...RUNTIME_MCP_TOOLS, ...MISSION_MCP_TOOLS]
+const WORKER_MCP_TOOLS = [...RUNTIME_MCP_TOOLS]
 
 const encodePowerShellNativeArgument = (value: string) => value
   .replace(/"/g, '\\"')
@@ -413,7 +419,7 @@ const buildMissionDispatchPrompt = (mission: Mission) => [
   'Update task status with evidence, submit a final mission report, and transition the mission only when every acceptance criterion is satisfied.'
 ].join(' ')
 
-const buildCodexOrchestratorCommand = (baseCommand: string, mission?: Mission | null) => {
+const buildCodexMcpCommand = (baseCommand: string, enabledTools: string[], mission?: Mission | null) => {
   const mcpScriptPath = resolveInternalMcpScriptPath()
   if (!fs.existsSync(mcpScriptPath)) {
     throw new Error(`Internal MCP build not found at ${mcpScriptPath}. Run: npm run mcp:build`)
@@ -441,7 +447,7 @@ const buildCodexOrchestratorCommand = (baseCommand: string, mission?: Mission | 
     codexConfigOverride('mcp_servers.terminus.args', [mcpScriptPath]),
     codexConfigOverride('mcp_servers.terminus.env_vars', envVars),
     codexConfigOverride('mcp_servers.terminus.enabled', true),
-    codexConfigOverride('mcp_servers.terminus.enabled_tools', ORCHESTRATOR_MCP_TOOLS),
+    codexConfigOverride('mcp_servers.terminus.enabled_tools', enabledTools),
     codexConfigOverride('mcp_servers.terminus.required', true),
     codexConfigOverride('mcp_servers.terminus.startup_timeout_sec', 15),
     codexConfigOverride('mcp_servers.terminus.tool_timeout_sec', 60)
@@ -456,18 +462,22 @@ const buildCodexOrchestratorCommand = (baseCommand: string, mission?: Mission | 
 
 const OPENCODE_MCP_SERVER_NAME = 'terminus'
 
-const buildOpenCodeOrchestratorConfig = ({
+const buildOpenCodeAgentConfig = ({
   projectPath,
   mcpScriptPath,
   runtimeBridgeUrl,
   runtimeBridgeToken,
-  orchestratorNodeId
+  orchestratorNodeId,
+  mcpRole,
+  enabledTools
 }: {
   projectPath: string
   mcpScriptPath: string
   runtimeBridgeUrl: string
   runtimeBridgeToken: string
   orchestratorNodeId: string
+  mcpRole: 'orchestrator' | 'worker'
+  enabledTools: string[]
 }) => {
   if (!fs.existsSync(mcpScriptPath)) {
     throw new Error(`Internal MCP build not found at ${mcpScriptPath}. Run: npm run mcp:build`)
@@ -478,7 +488,7 @@ const buildOpenCodeOrchestratorConfig = ({
   // `terminus_`, so the exposed ids are `terminus_terminus_*`.
   const toolPrefix = `${OPENCODE_MCP_SERVER_NAME}_`
   const exposedTools = Object.fromEntries(
-    ORCHESTRATOR_MCP_TOOLS.map((tool) => [`${toolPrefix}${tool}`, true])
+    enabledTools.map((tool) => [`${toolPrefix}${tool}`, true])
   )
 
   return JSON.stringify({
@@ -494,7 +504,7 @@ const buildOpenCodeOrchestratorConfig = ({
           TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
           TERMINUS_RUNTIME_BRIDGE_TOKEN: runtimeBridgeToken,
           TERMINUS_ORCHESTRATOR_NODE_ID: orchestratorNodeId,
-          TERMINUS_MCP_ROLE: 'orchestrator'
+          TERMINUS_MCP_ROLE: mcpRole
         }
       }
     },
@@ -713,6 +723,66 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
   if (!baseCommand) return { success: false, error: 'Agent command is required.' }
 
   if (role === 'worker') {
+    const runtimeBridgeUrl = getRuntimeBridgeUrl()
+    const canInjectMcp = (provider === 'codex' || provider === 'opencode') && Boolean(runtimeBridgeUrl)
+    if (canInjectMcp && runtimeBridgeUrl) {
+      try {
+        const scopedSession = scopedSessionAuthority.issue(projectPath, id, 'worker')
+
+        let launchCommand: string
+        let environment: Record<string, string>
+        if (provider === 'opencode') {
+          launchCommand = baseCommand
+          environment = {
+            OPENCODE_CONFIG_CONTENT: buildOpenCodeAgentConfig({
+              projectPath,
+              mcpScriptPath: resolveInternalMcpScriptPath(),
+              runtimeBridgeUrl,
+              runtimeBridgeToken: scopedSession.token,
+              orchestratorNodeId: id,
+              mcpRole: 'worker',
+              enabledTools: WORKER_MCP_TOOLS
+            }),
+            TERMINUS_AGENT_ROLE: 'worker',
+            TERMINUS_AGENT_NODE_ID: id,
+            TERMINUS_PROJECT_PATH: projectPath,
+            TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
+            TERMINUS_RUNTIME_BRIDGE_TOKEN: scopedSession.token,
+            TERMINUS_ORCHESTRATOR_NODE_ID: id,
+            TERMINUS_MCP_ROLE: 'worker'
+          }
+        } else {
+          launchCommand = buildCodexMcpCommand(baseCommand, WORKER_MCP_TOOLS)
+          environment = {
+            ELECTRON_RUN_AS_NODE: '1',
+            TERMINUS_AGENT_ROLE: 'worker',
+            TERMINUS_AGENT_NODE_ID: id,
+            TERMINUS_PROJECT_PATH: projectPath,
+            TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
+            TERMINUS_RUNTIME_BRIDGE_TOKEN: scopedSession.token,
+            TERMINUS_ORCHESTRATOR_NODE_ID: id,
+            TERMINUS_MCP_ROLE: 'worker'
+          }
+        }
+
+        const result = createShellSession({
+          id,
+          cwd: projectPath,
+          initialCommand: launchCommand,
+          environment
+        })
+        if (!result.success) {
+          scopedSessionAuthority.revokeNode(id)
+        } else {
+          shellAgentConfigurations.set(id, configuration)
+        }
+        return { ...result, launchCommand, expiresAt: scopedSession.expiresAt }
+      } catch (error) {
+        scopedSessionAuthority.revokeNode(id)
+        return { success: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+
     const result = createShellSession({
       id,
       cwd: projectPath,
@@ -744,7 +814,7 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
       !activeMission.orchestratorNodeId || activeMission.orchestratorNodeId === id
     ) ? activeMission : null
 
-    scopedSession = scopedSessionAuthority.issue(projectPath, id)
+    scopedSession = scopedSessionAuthority.issue(projectPath, id, 'orchestrator')
 
     let launchCommand: string
     let environment: Record<string, string>
@@ -754,12 +824,14 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
       // global or project config files.
       launchCommand = baseCommand
       environment = {
-        OPENCODE_CONFIG_CONTENT: buildOpenCodeOrchestratorConfig({
+        OPENCODE_CONFIG_CONTENT: buildOpenCodeAgentConfig({
           projectPath,
           mcpScriptPath: resolveInternalMcpScriptPath(),
           runtimeBridgeUrl,
           runtimeBridgeToken: scopedSession.token,
-          orchestratorNodeId: id
+          orchestratorNodeId: id,
+          mcpRole: 'orchestrator',
+          enabledTools: ORCHESTRATOR_MCP_TOOLS
         }),
         TERMINUS_PROJECT_PATH: projectPath,
         TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
@@ -768,7 +840,7 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
         TERMINUS_MCP_ROLE: 'orchestrator'
       }
     } else {
-      launchCommand = buildCodexOrchestratorCommand(baseCommand, launchMission)
+      launchCommand = buildCodexMcpCommand(baseCommand, ORCHESTRATOR_MCP_TOOLS, launchMission)
       environment = {
         ELECTRON_RUN_AS_NODE: '1',
         TERMINUS_PROJECT_PATH: projectPath,
@@ -904,7 +976,7 @@ const listRuntimePanels = (projectPath?: string | null) => {
 
 type RuntimeBridgeRequestContext =
   | { kind: 'legacy' }
-  | { kind: 'orchestrator'; session: ScopedRuntimeSession }
+  | { kind: 'scoped'; session: ScopedRuntimeSession }
 
 class RuntimeBridgeAuthorizationError extends Error {
   constructor(message: string) {
@@ -928,16 +1000,24 @@ const resolveBridgeProjectPath = (
     requestedProjectPath &&
     normalizeProjectPath(requestedProjectPath) !== normalizeProjectPath(context.session.projectPath)
   ) {
-    throw new RuntimeBridgeAuthorizationError('The orchestrator cannot access another project.')
+    throw new RuntimeBridgeAuthorizationError('The node cannot access another project.')
   }
   return context.session.projectPath
 }
 
-const requireOrchestratorContext = (context: RuntimeBridgeRequestContext) => {
-  if (context.kind !== 'orchestrator') {
-    throw new RuntimeBridgeAuthorizationError('A scoped orchestrator session is required for runtime control.')
+const requireScopedContext = (context: RuntimeBridgeRequestContext) => {
+  if (context.kind !== 'scoped') {
+    throw new RuntimeBridgeAuthorizationError('A scoped runtime session is required for runtime control.')
   }
   return context.session
+}
+
+const requireOrchestratorContext = (context: RuntimeBridgeRequestContext) => {
+  const session = requireScopedContext(context)
+  if (session.role !== 'orchestrator') {
+    throw new RuntimeBridgeAuthorizationError('This action requires an orchestrator session.')
+  }
+  return session
 }
 
 const getConnectedPanelIds = (session: ScopedRuntimeSession) => {
@@ -955,9 +1035,9 @@ const assertConnectedPanelAccess = (
   context: RuntimeBridgeRequestContext,
   panelId: string
 ) => {
-  const session = requireOrchestratorContext(context)
+  const session = requireScopedContext(context)
   if (!getConnectedPanelIds(session).has(panelId)) {
-    throw new RuntimeBridgeAuthorizationError(`Panel is not connected to this orchestrator: ${panelId}`)
+    throw new RuntimeBridgeAuthorizationError(`Panel is not connected to this node: ${panelId}`)
   }
   const panel = listRuntimePanels(session.projectPath).find((item) => item.id === panelId)
   if (!panel) throw new Error(`Panel not found: ${panelId}`)
@@ -1022,7 +1102,7 @@ const handleRuntimeBridgeAction = async (
   context: RuntimeBridgeRequestContext
 ) => {
   if (action === 'list-panels') {
-    const scopedSession = requireOrchestratorContext(context)
+    const scopedSession = requireScopedContext(context)
     const projectPath = resolveBridgeProjectPath(
       context,
       typeof payload.projectPath === 'string' ? payload.projectPath : null
@@ -1035,7 +1115,7 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'create-terminal') {
-    const scopedSession = requireOrchestratorContext(context)
+    const scopedSession = requireScopedContext(context)
     const projectPath = resolveBridgeProjectPath(
       context,
       typeof payload.projectPath === 'string' ? payload.projectPath : null
@@ -1116,7 +1196,7 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'create-browser') {
-    const scopedSession = requireOrchestratorContext(context)
+    const scopedSession = requireScopedContext(context)
     const projectPath = resolveBridgeProjectPath(
       context,
       typeof payload.projectPath === 'string' ? payload.projectPath : null
@@ -1219,7 +1299,7 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'browser-list') {
-    const scopedSession = requireOrchestratorContext(context)
+    const scopedSession = requireScopedContext(context)
     const projectPath = resolveBridgeProjectPath(
       context,
       typeof payload.projectPath === 'string' ? payload.projectPath : null
@@ -1258,12 +1338,14 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'mission-list') {
+    requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     const status = typeof payload.status === 'string' ? payload.status as any : undefined
     return { missions: await missionStore.list(projectPath, status) }
   }
 
   if (action === 'mission-get') {
+    requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     const missionId = String(payload.missionId || '')
     if (!missionId) throw new Error('missionId is required.')
@@ -1271,6 +1353,7 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'mission-create') {
+    requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     const mission = await missionStore.create(projectPath, payload.input as any, 'orchestrator:mcp')
     emitMissionsChanged(projectPath)
@@ -1278,6 +1361,7 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'mission-update') {
+    requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     const missionId = String(payload.missionId || '')
     const expectedRevision = Number(payload.expectedRevision)
@@ -1288,6 +1372,7 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'mission-transition') {
+    requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     const missionId = String(payload.missionId || '')
     const expectedRevision = Number(payload.expectedRevision)
@@ -1306,11 +1391,13 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'mission-get-active') {
+    requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     return { mission: await missionStore.getActive(projectPath) }
   }
 
   if (action === 'mission-set-active') {
+    requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     const missionId = typeof payload.missionId === 'string' ? payload.missionId : null
     const mission = await missionStore.setActive(projectPath, missionId, 'orchestrator:mcp')
@@ -1320,6 +1407,7 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'mission-task-create') {
+    requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     const missionId = String(payload.missionId || '')
     const expectedRevision = Number(payload.expectedRevision)
@@ -1336,6 +1424,7 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'mission-task-update') {
+    requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     const missionId = String(payload.missionId || '')
     const taskId = String(payload.taskId || '')
@@ -1354,6 +1443,7 @@ const handleRuntimeBridgeAction = async (
   }
 
   if (action === 'mission-submit-report') {
+    requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     const missionId = String(payload.missionId || '')
     const expectedRevision = Number(payload.expectedRevision)
@@ -1387,7 +1477,7 @@ const setupRuntimeBridgeServer = async () => {
     const requestContext: RuntimeBridgeRequestContext | null = token === runtimeBridgeToken
       ? { kind: 'legacy' }
       : scopedSession
-        ? { kind: 'orchestrator', session: scopedSession }
+        ? { kind: 'scoped', session: scopedSession }
         : null
 
     if (!requestContext) {

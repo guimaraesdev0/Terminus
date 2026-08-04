@@ -19,7 +19,7 @@ export function registerRuntimeTools(server: McpServer, context: TerminusMcpCont
     'terminus_graph_list_connected',
     {
       title: 'List Connected Runtime Graph',
-      description: 'List the nodes this orchestrator can directly control and their directed edges. Access is derived from the scoped MCP session.'
+      description: 'List the nodes this scoped session can directly control and their directed edges. Access is derived from the scoped MCP session.'
     },
     async () => {
       const panels = await context.services.runtime.listPanels(projectPath());
