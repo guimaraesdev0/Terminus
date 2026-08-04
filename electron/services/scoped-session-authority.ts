@@ -1,9 +1,12 @@
 import { randomBytes } from 'node:crypto';
 
+export type ScopedSessionRole = 'orchestrator' | 'worker';
+
 export interface ScopedRuntimeSession {
   token: string;
   projectPath: string;
   orchestratorNodeId: string;
+  role: ScopedSessionRole;
   issuedAt: string;
   expiresAt: string;
 }
@@ -12,13 +15,14 @@ export class ScopedSessionAuthority {
   private readonly sessionsByToken = new Map<string, ScopedRuntimeSession>();
   private readonly tokenByNodeId = new Map<string, string>();
 
-  issue(projectPath: string, orchestratorNodeId: string, lifetimeMs = 24 * 60 * 60 * 1000): ScopedRuntimeSession {
+  issue(projectPath: string, orchestratorNodeId: string, role: ScopedSessionRole, lifetimeMs = 24 * 60 * 60 * 1000): ScopedRuntimeSession {
     this.revokeNode(orchestratorNodeId);
     const now = Date.now();
     const session: ScopedRuntimeSession = {
       token: randomBytes(32).toString('base64url'),
       projectPath,
       orchestratorNodeId,
+      role,
       issuedAt: new Date(now).toISOString(),
       expiresAt: new Date(now + lifetimeMs).toISOString()
     };

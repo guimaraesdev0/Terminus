@@ -33,6 +33,10 @@ export interface RuntimeCapabilities {
     writeTerminal: boolean;
     closePanel: boolean;
     listPanels: boolean;
+    browserSnapshot: boolean;
+    browserEvaluate: boolean;
+    browserInteract: boolean;
+    browserScreenshot: boolean;
   };
   notes: string[];
 }

@@ -7,6 +7,7 @@ import type {
   AgentRuntimeRole,
   RuntimePanel
 } from '../../domain/runtime';
+import { appendConsole, registerBrowserPanel } from '../../utils/browserRegistry';
 
 export type AgentPanel = RuntimePanel;
 export type { AgentProvider, AgentRuntimeRole };
@@ -270,22 +271,40 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
     }
   }, [panel.type, panel.metadata.initial_target]);
 
+  const webviewConsoleListenerRef = useRef<((event: { message?: unknown }) => void) | null>(null);
+
   const webviewCallbackRef = React.useCallback((node: any) => {
     if (webviewRef.current) {
       try {
         webviewRef.current.removeEventListener('did-navigate', handleNavigateWrapper);
         webviewRef.current.removeEventListener('did-navigate-in-page', handleNavigateWrapper);
+        if (webviewConsoleListenerRef.current) {
+          webviewRef.current.removeEventListener('console-message', webviewConsoleListenerRef.current);
+          webviewConsoleListenerRef.current = null;
+        }
       } catch (err) {
       }
     }
 
     webviewRef.current = node;
 
+    if (panel.type === 'chromium') {
+      registerBrowserPanel(panel.id, node || null);
+    }
+
     if (node) {
       node.addEventListener('did-navigate', handleNavigateWrapper);
       node.addEventListener('did-navigate-in-page', handleNavigateWrapper);
+
+      if (panel.type === 'chromium') {
+        const onConsoleMessage = (event: { message?: unknown }) => {
+          appendConsole(panel.id, String(event?.message ?? ''));
+        };
+        webviewConsoleListenerRef.current = onConsoleMessage;
+        node.addEventListener('console-message', onConsoleMessage);
+      }
     }
-  }, []);
+  }, [panel.type, panel.id]);
 
   function handleNavigateWrapper(e: any) {
     if (handleNavigateRef.current) {

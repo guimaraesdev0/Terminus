@@ -24,7 +24,7 @@ The runtime canvas displays orchestrators, worker agents, browser panels, and th
 
 - **Visual runtime canvas** - arrange shell and Chromium panels with automatic or manual layouts.
 - **Multi-agent workflows** - run Codex, Claude Code, OpenCode, Kimi Code, or custom commands as workers.
-- **Scoped orchestration** - Codex orchestrators can control only nodes connected by outgoing graph edges.
+- **Scoped orchestration** - Codex and OpenCode orchestrators and workers control only nodes connected by outgoing graph edges; missions are orchestrator-only.
 - **Mission tracking** - define objectives, acceptance criteria, priorities, tasks, lifecycle states, evidence, and final reports.
 - **Persistent workspaces** - restore runtime layouts and project state from the local `.terminus` directory.
 - **Integrated terminals** - interact with real pseudo-terminal sessions powered by `node-pty` and xterm.js.
@@ -46,9 +46,9 @@ flowchart LR
     O -->|directed, authorized edge| P[Browser Panel]
 ```
 
-The Electron main process owns native capabilities such as PTY sessions, persistence, notifications, and the local runtime bridge. The React renderer provides the project, mission, settings, and canvas interfaces. A separate MCP server exposes project, filesystem, mission, terminal, graph, and browser-panel operations to an orchestrator.
+The Electron main process owns native capabilities such as PTY sessions, persistence, notifications, and the local runtime bridge. The React renderer provides the project, mission, settings, and canvas interfaces. A separate MCP server exposes project, filesystem, mission, terminal, graph, and browser-panel operations to orchestrators and to scoped workers.
 
-Each orchestrator session receives an in-memory token scoped to its project and source node. Permissions are direct and non-transitive: an orchestrator may control only the nodes returned by `terminus_graph_list_connected`. MCP configuration is injected into the Codex process for that session and does not modify the user's global Codex configuration.
+Each scoped session (orchestrator or worker) receives an in-memory token bound to its project and source node. Permissions are direct and non-transitive: a node may control only the nodes returned by `terminus_graph_list_connected`. MCP configuration is injected into the Codex or OpenCode process for that session and does not modify the user's global configuration.
 
 ## Technology Stack
 
@@ -68,7 +68,7 @@ Each orchestrator session receives an in-memory token scoped to its project and 
 - npm
 - At least one supported agent CLI installed and authenticated if you plan to run agent workers
 
-The available providers are Codex, Claude Code, OpenCode, Kimi Code, and custom shell commands. Codex is currently the only provider supported in the orchestrator role.
+The available providers are Codex, Claude Code, OpenCode, Kimi Code, and custom shell commands. Codex and OpenCode are the only providers supported in the orchestrator role.
 
 ## Quick Start
 
@@ -141,7 +141,7 @@ The MCP server currently exposes tools in the following areas:
 - agent definition discovery;
 - connected-node graph inspection;
 - terminal creation, buffer reading, input, and closure;
-- browser-panel creation, URL updates, renaming, and closure;
+- browser-panel creation, URL updates, renaming, closure, and full page automation (snapshots, element inspection, clicks, typing, selection, navigation, JavaScript evaluation, screenshots, and console access);
 - mission creation, updates, lifecycle transitions, task tracking, evidence, and reports.
 
 See [`mcp/README.md`](./mcp/README.md) for the current tool inventory and MCP-specific development notes.
@@ -151,16 +151,16 @@ See [`mcp/README.md`](./mcp/README.md) for the current tool inventory and MCP-sp
 - The runtime bridge is local to the desktop application.
 - Orchestrator credentials are held in memory and scoped to a project and source node.
 - Directed graph permissions are not transitive.
-- Workers do not receive the Terminus control-plane MCP server.
-- Codex MCP settings are injected through ephemeral process overrides rather than written to global configuration.
+- Workers receive a scoped MCP server that can control only their directly connected panels; mission tools remain orchestrator-only.
+- Codex and OpenCode MCP settings are injected through ephemeral process overrides rather than written to global configuration.
 - Filesystem tools validate paths against the selected project root.
 
 Treat custom worker commands and agent CLIs as trusted local processes: they execute with the permissions of the current operating-system user.
 
 ## Current Limitations
 
-- Browser automation is limited to panel lifecycle, naming, and target URL management; DOM interaction, screenshots, and downloads are not yet available through MCP.
-- Only Codex has an orchestrator adapter. Other supported providers currently run as workers.
+- Browser automation operates on the visible `<webview>` panel; hidden or minimized panels may not render for `capturePage`, and pages inside `iframe`/shadow DOM are not covered by the main-document snapshot.
+- Only Codex and OpenCode receive MCP injection, in both the orchestrator and worker roles. Other supported providers run as plain workers without MCP.
 - Worker delegation uses PTY input and output rather than a structured provider-agnostic dispatch protocol.
 - A complete policy engine, durable run recovery, idempotent dispatch, comprehensive audit logging, and signed distribution are not yet implemented.
 - Automated test coverage and CI workflows are not yet included in the repository.

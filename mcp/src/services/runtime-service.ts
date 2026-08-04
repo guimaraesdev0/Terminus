@@ -12,6 +12,7 @@ export interface RuntimeAdapter {
   closePanel(panelId: string, projectPath?: string): Promise<{ success: boolean }>;
   createBrowser(projectPath: string, target?: string, name?: string): Promise<unknown>;
   updateBrowser(panelId: string, target?: string, name?: string, projectPath?: string): Promise<{ success: boolean }>;
+  browserAction(action: string, payload: Record<string, unknown>): Promise<unknown>;
   listMissions(projectPath: string, status?: string): Promise<unknown>;
   getMission(projectPath: string, missionId: string): Promise<unknown>;
   createMission(projectPath: string, input: Record<string, unknown>): Promise<unknown>;
@@ -37,12 +38,15 @@ export class UnsupportedRuntimeAdapter implements RuntimeAdapter {
         readTerminal: false,
         writeTerminal: false,
         closePanel: false,
-        listPanels: false
+        listPanels: false,
+        browserSnapshot: false,
+        browserEvaluate: false,
+        browserInteract: false,
+        browserScreenshot: false
       },
       notes: [
         'Runtime bridge not configured yet.',
-        'Next step: connect MCP to the Electron runtime session manager.',
-        'Browser scope for now should only create browser panels, not automate the page.'
+        'Next step: connect MCP to the Electron runtime session manager.'
       ]
     };
   }
@@ -72,6 +76,10 @@ export class UnsupportedRuntimeAdapter implements RuntimeAdapter {
   }
 
   async updateBrowser(): Promise<{ success: boolean }> {
+    throw new TerminusMcpError('Runtime bridge is not configured.');
+  }
+
+  async browserAction(): Promise<unknown> {
     throw new TerminusMcpError('Runtime bridge is not configured.');
   }
 
@@ -134,11 +142,15 @@ class HttpRuntimeAdapter implements RuntimeAdapter {
         readTerminal: true,
         writeTerminal: true,
         closePanel: true,
-        listPanels: true
+        listPanels: true,
+        browserSnapshot: true,
+        browserEvaluate: true,
+        browserInteract: true,
+        browserScreenshot: true
       },
       notes: [
         'Connected to the Electron runtime bridge.',
-        'Browser support currently manages browser panels and target URLs only.',
+        'Browser panels support snapshots, element inspection, clicks, typing, selection, navigation, JavaScript evaluation, screenshots and console access.',
         'Terminal support can create panels, read buffers, write input, and close panels.'
       ]
     };
@@ -171,6 +183,10 @@ class HttpRuntimeAdapter implements RuntimeAdapter {
 
   async updateBrowser(panelId: string, target?: string, name?: string, projectPath?: string): Promise<{ success: boolean }> {
     return this.callBridge<{ success: boolean }>('update-browser', { panelId, target, name, projectPath });
+  }
+
+  async browserAction(action: string, payload: Record<string, unknown>): Promise<unknown> {
+    return this.callBridge(action, payload);
   }
 
   async listMissions(projectPath: string, status?: string): Promise<unknown> {
@@ -296,6 +312,78 @@ export class RuntimeService {
 
   updateBrowser(panelId: string, target?: string, name?: string, projectPath?: string) {
     return this.adapter.updateBrowser(panelId, target, name, projectPath);
+  }
+
+  browserList(projectPath?: string) {
+    return this.adapter.browserAction('browser-list', { projectPath });
+  }
+
+  browserSnapshot(panelId: string, options: Record<string, unknown> = {}) {
+    return this.adapter.browserAction('browser-snapshot', { panelId, ...options });
+  }
+
+  browserGetElement(panelId: string, target: Record<string, unknown> = {}) {
+    return this.adapter.browserAction('browser-get-element', { panelId, ...target });
+  }
+
+  browserClick(panelId: string, target: Record<string, unknown> = {}) {
+    return this.adapter.browserAction('browser-click', { panelId, ...target });
+  }
+
+  browserType(panelId: string, target: Record<string, unknown>, text: string, clear = false) {
+    return this.adapter.browserAction('browser-type', { panelId, ...target, text, clear });
+  }
+
+  browserSelect(panelId: string, target: Record<string, unknown>, value: string) {
+    return this.adapter.browserAction('browser-select', { panelId, ...target, value });
+  }
+
+  browserHover(panelId: string, target: Record<string, unknown> = {}) {
+    return this.adapter.browserAction('browser-hover', { panelId, ...target });
+  }
+
+  browserFocus(panelId: string, target: Record<string, unknown> = {}) {
+    return this.adapter.browserAction('browser-focus', { panelId, ...target });
+  }
+
+  browserEvaluate(panelId: string, expression: string) {
+    return this.adapter.browserAction('browser-evaluate', { panelId, expression });
+  }
+
+  browserWait(panelId: string, condition: Record<string, unknown> = {}) {
+    return this.adapter.browserAction('browser-wait', { panelId, ...condition });
+  }
+
+  browserNavigate(panelId: string, url: string) {
+    return this.adapter.browserAction('browser-navigate', { panelId, url });
+  }
+
+  browserGetUrl(panelId: string) {
+    return this.adapter.browserAction('browser-get-url', { panelId });
+  }
+
+  browserGetTitle(panelId: string) {
+    return this.adapter.browserAction('browser-get-title', { panelId });
+  }
+
+  browserReload(panelId: string) {
+    return this.adapter.browserAction('browser-reload', { panelId });
+  }
+
+  browserBack(panelId: string) {
+    return this.adapter.browserAction('browser-back', { panelId });
+  }
+
+  browserForward(panelId: string) {
+    return this.adapter.browserAction('browser-forward', { panelId });
+  }
+
+  browserScreenshot(panelId: string) {
+    return this.adapter.browserAction('browser-screenshot', { panelId });
+  }
+
+  browserGetConsole(panelId: string, limit?: number) {
+    return this.adapter.browserAction('browser-get-console', { panelId, limit });
   }
 
   listMissions(projectPath: string, status?: string) {
