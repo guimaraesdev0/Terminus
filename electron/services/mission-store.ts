@@ -20,6 +20,7 @@ import {
   type UpdateMissionInput,
   type UpdateMissionTaskInput
 } from '../../src/domain/missions';
+import { resolveProjectStorageDir } from './project-storage';
 
 const ACTIVE_MISSION_SCHEMA_VERSION = 1 as const;
 
@@ -302,22 +303,20 @@ export class MissionStore {
 
   private async resolveActiveStateFile(projectPath: string): Promise<string> {
     await this.ensureProjectDirectories(projectPath);
-    return path.join(path.resolve(projectPath), '.terminus', 'state', 'active-mission.json');
+    return path.join(resolveProjectStorageDir(projectPath), 'state', 'active-mission.json');
   }
 
   private async ensureProjectDirectories(projectPath: string): Promise<string> {
-    const root = path.resolve(projectPath);
-    const terminusPath = path.join(root, '.terminus');
+    let storageDir: string;
     try {
-      const stat = await fs.stat(terminusPath);
-      if (!stat.isDirectory()) throw new Error('.terminus is not a directory');
+      storageDir = resolveProjectStorageDir(projectPath);
     } catch (error) {
-      throw new MissionStoreError(`Invalid Terminus project: ${getErrorMessage(error)}`, 'io_error');
+      throw new MissionStoreError(`Invalid project: ${getErrorMessage(error)}`, 'io_error');
     }
 
-    const missionsPath = path.join(terminusPath, 'missions');
+    const missionsPath = path.join(storageDir, 'missions');
     await fs.mkdir(missionsPath, { recursive: true });
-    await fs.mkdir(path.join(terminusPath, 'state'), { recursive: true });
+    await fs.mkdir(path.join(storageDir, 'state'), { recursive: true });
     return missionsPath;
   }
 

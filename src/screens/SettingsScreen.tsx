@@ -55,7 +55,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   totalPanelsCount = 0,
   onCloseProject
 }) => {
-  const swatches = ['#a78bfa', '#7dd3fc', '#fcd34d', '#6ee7b7', '#e5e5e5'];
+  const swatches = ['#e5e5e5', '#7dd3fc', '#fcd34d', '#6ee7b7', '#a78bfa'];
   const themePresets: Record<ThemePresetName, Theme> = {
     OLED: DefaultTheme,
     White: WhiteTheme

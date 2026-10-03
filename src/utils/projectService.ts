@@ -20,30 +20,15 @@ export async function selectDirectory(): Promise<string | null> {
 }
 
 /**
- * Checks if the selected directory has a .terminus folder with a valid config.json.
+ * Checks that the path is an existing directory. Any folder can be opened as a
+ * project; Terminus keeps its own state in the app data folder.
  */
-export async function checkTerminusProject(projectPath: string): Promise<{ exists: boolean; config?: any; error?: string }> {
+export async function checkProjectDirectory(projectPath: string): Promise<{ exists: boolean; error?: string }> {
   try {
-    return await (window as any).ipcRenderer.invoke('check-terminus-project', projectPath);
+    return await (window as any).ipcRenderer.invoke('check-project-directory', projectPath);
   } catch (err: any) {
-    console.error('Failed to check Terminus project:', err);
+    console.error('Failed to check project directory:', err);
     return { exists: false, error: err.message };
-  }
-}
-
-/**
- * Scaffolds the initial .terminus folders and files structure in the target directory.
- */
-export async function createTerminusProject(
-  projectPath: string,
-  name: string,
-  description: string
-): Promise<{ success: boolean; config?: any; error?: string }> {
-  try {
-    return await (window as any).ipcRenderer.invoke('create-terminus-project', { projectPath, name, description });
-  } catch (err: any) {
-    console.error('Failed to create Terminus project:', err);
-    return { success: false, error: err.message };
   }
 }
 

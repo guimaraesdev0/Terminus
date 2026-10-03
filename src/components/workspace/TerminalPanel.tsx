@@ -8,6 +8,7 @@ import type {
   RuntimePanel
 } from '../../domain/runtime';
 import { appendConsole, registerBrowserPanel } from '../../utils/browserRegistry';
+import { AndroidScreen } from './AndroidScreen';
 
 export type AgentPanel = RuntimePanel;
 export type { AgentProvider, AgentRuntimeRole };
@@ -21,6 +22,7 @@ interface TerminalPanelProps extends React.HTMLAttributes<HTMLDivElement> {
   onManualResize?: (panelId: string, colSpan: number, rowSpan: number, commit?: boolean) => void;
   onSelectPanel?: (panelId: string) => void;
   onContextMenu?: (e: React.MouseEvent) => void;
+  onBrowserNavigate?: (panelId: string, url: string) => void;
 }
 
 export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps>(({
@@ -32,6 +34,7 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
   onManualResize,
   onSelectPanel,
   onContextMenu,
+  onBrowserNavigate,
   className = '',
   style,
   ...rest
@@ -251,6 +254,8 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
   useEffect(() => {
     handleNavigateRef.current = (e: any) => {
       setUrlInput(e.url);
+      // In-page navigations of subframes do not change the panel URL.
+      if (panel.type === 'chromium' && e.isMainFrame !== false) onBrowserNavigate?.(panel.id, e.url);
     };
   });
 
@@ -302,6 +307,18 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
         };
         webviewConsoleListenerRef.current = onConsoleMessage;
         node.addEventListener('console-message', onConsoleMessage);
+
+        // The main process attaches the DevTools protocol to this webview to
+        // record network traffic (`terminus browser network`). Attaching is
+        // idempotent, so it is safe on every dom-ready.
+        node.addEventListener('dom-ready', () => {
+          try {
+            const webContentsId = node.getWebContentsId();
+            window.ipcRenderer.invoke('browser:attach-cdp', { panelId: panel.id, webContentsId }).catch(() => undefined);
+          } catch {
+            // Webview not attached yet; the next dom-ready retries.
+          }
+        });
       }
     }
   }, [panel.type, panel.id]);
@@ -442,6 +459,9 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
         {panel.metadata.runtime_role === 'worker' && (
           <span className="text-[8px] text-fg-dim border border-line px-1 py-0.5 font-mono uppercase">WORKER</span>
         )}
+        {panel.type === 'android' && (
+          <span className="text-[8px] text-ok border border-ok/30 px-1 py-0.5 font-mono uppercase">ADB {panel.metadata.android_serial}</span>
+        )}
         <span className="text-[9px] text-accent/50 font-mono tracking-normal ml-1 lowercase">[{panel.id}]</span>
 
         <div className="flex-1" />
@@ -462,7 +482,9 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
         </div>
       </header>
 
-      {panel.type === 'chromium' ? (
+      {panel.type === 'android' ? (
+        <AndroidScreen serial={panel.metadata.android_serial || ''} isSelected={isSelected} />
+      ) : panel.type === 'chromium' ? (
         <div className="flex-1 flex flex-col min-h-0 bg-panel">
           <div className="h-[30px] border-b border-line flex items-center px-3 bg-panel gap-3 select-none">
             <div className="flex gap-1.5 shrink-0">
