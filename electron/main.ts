@@ -5,11 +5,15 @@ import fs from 'node:fs'
 import os from 'node:os'
 import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { createRequire } from 'node:module'
-import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { MissionStore } from './services/mission-store'
 import { RuntimeSessionStore } from './services/runtime-session-store'
-import { ScopedSessionAuthority, type ScopedRuntimeSession } from './services/scoped-session-authority'
+import { ScopedSessionAuthority, type ScopedRuntimeSession, type ScopedSessionRole } from './services/scoped-session-authority'
+import { resolveProjectStorageDir } from './services/project-storage'
+import { claudeTranscriptExists, discoverAgentSession, type DiscoverableProvider } from './services/agent-sessions'
+import { attachBrowserPanel, detachBrowserPanel, getRequest, listNetwork, sendCdpCommand } from './services/browser-network'
+import * as android from './services/android-service'
+import * as androidLocation from './services/android-location'
 import { SettingsStore } from './services/settings-store'
 import { NotificationService } from './services/notifications'
 import { whisperService } from './services/whisper-service'
@@ -52,272 +56,109 @@ export const RENDERER_DIST = path.join(process.env.APP_ROOT, 'dist')
 process.env.VITE_PUBLIC = VITE_DEV_SERVER_URL ? path.join(process.env.APP_ROOT, 'public') : RENDERER_DIST
 
 let win: BrowserWindow | null
-let mcpServerProcess: ChildProcessWithoutNullStreams | null = null
-let mcpServerStartedAt: string | null = null
-let mcpServerLastExitCode: number | null = null
-let mcpServerLastError: string | null = null
-let mcpServerLogs = ''
-const MAX_MCP_LOG_BUFFER = 50000
 const runtimeSessionsMirror = new Map<string, any>()
 const runtimeCommandResolvers = new Map<string, {
   resolve: (value: any) => void
   reject: (reason?: unknown) => void
   timeoutId: NodeJS.Timeout
 }>()
-let activeProjectPath: string | null = null
 let runtimeBridgeServer: http.Server | null = null
 let runtimeBridgePort: number | null = null
-const runtimeBridgeToken = randomUUID()
 const missionStore = new MissionStore()
 const runtimeSessionStore = new RuntimeSessionStore()
 const scopedSessionAuthority = new ScopedSessionAuthority()
 const settingsStore = new SettingsStore()
 const notificationService = new NotificationService(settingsStore)
 
-type McpServerConfig = {
-  launchMode: 'internal' | 'custom'
-  command: string
-  args: string[]
-  workingDirectory: string
-  projectPath: string
-  autoStart: boolean
-}
-
-const getMcpServerConfigPath = () => path.join(app.getPath('userData'), 'mcp-server.json')
-
-const getDefaultMcpServerConfig = (): McpServerConfig => ({
-  launchMode: 'internal',
-  command: '',
-  args: [],
-  workingDirectory: process.env.APP_ROOT || process.cwd(),
-  projectPath: '',
-  autoStart: false
-})
-
-const appendMcpLog = (chunk: string) => {
-  mcpServerLogs = (mcpServerLogs + chunk).slice(-MAX_MCP_LOG_BUFFER)
-}
-
-const emitMcpStatus = () => {
-  const payload = getMcpServerStatus()
-  BrowserWindow.getAllWindows().forEach((window) => {
-    window.webContents.send('mcp-server-status-changed', payload)
-  })
-}
-
-const readMcpServerConfig = (): McpServerConfig => {
-  const configPath = getMcpServerConfigPath()
-  const defaults = getDefaultMcpServerConfig()
-
-  try {
-    if (!fs.existsSync(configPath)) {
-      fs.writeFileSync(configPath, JSON.stringify(defaults, null, 2), 'utf-8')
-      return defaults
-    }
-
-    const raw = fs.readFileSync(configPath, 'utf-8')
-    const parsed = JSON.parse(raw)
-
-    return {
-      launchMode: parsed.launchMode === 'custom' ? 'custom' : 'internal',
-      command: typeof parsed.command === 'string' ? parsed.command : defaults.command,
-      args: Array.isArray(parsed.args) ? parsed.args.filter((item: unknown) => typeof item === 'string') : defaults.args,
-      workingDirectory: typeof parsed.workingDirectory === 'string' && parsed.workingDirectory.trim()
-        ? parsed.workingDirectory
-        : defaults.workingDirectory,
-      projectPath: typeof parsed.projectPath === 'string' ? parsed.projectPath : defaults.projectPath,
-      autoStart: Boolean(parsed.autoStart)
-    }
-  } catch (err) {
-    console.error('Failed to read mcp-server.json:', err)
-    return defaults
-  }
-}
-
-const writeMcpServerConfig = (partial: Partial<McpServerConfig>) => {
-  const nextConfig = {
-    ...readMcpServerConfig(),
-    ...partial
-  }
-
-  fs.writeFileSync(getMcpServerConfigPath(), JSON.stringify(nextConfig, null, 2), 'utf-8')
-  return nextConfig
-}
-
-const resolveInternalMcpScriptPath = () => path.join(process.env.APP_ROOT || process.cwd(), 'dist-mcp', 'server.js')
 const getRuntimeBridgeUrl = () => runtimeBridgePort ? `http://127.0.0.1:${runtimeBridgePort}` : null
-const getRuntimeBridgeState = (projectPath: string) => {
-  const runtimeBridgeUrl = getRuntimeBridgeUrl()
-  if (!runtimeBridgeUrl) return null
 
-  return {
-    runtimeBridgeUrl,
-    runtimeBridgeToken,
-    projectPath,
-    updatedAt: new Date().toISOString()
+// Agent harnesses control the canvas through the `terminus` CLI. On startup the
+// CLI, its shims and the agent skill are installed into <userData>/harness:
+//
+//   harness/bin/terminus.mjs           CLI (copied from dist-cli)
+//   harness/bin/terminus(.cmd)         shims, prepended to PATH of every terminal
+//   harness/skills/terminus/SKILL.md   agent guide (`terminus skill` prints it)
+//   harness/.claude-plugin/plugin.json lets Claude Code load the skill via --plugin-dir
+const getHarnessDir = () => path.join(app.getPath('userData'), 'harness')
+const getHarnessBinDir = () => path.join(getHarnessDir(), 'bin')
+const getHarnessSkillPath = () => path.join(getHarnessDir(), 'skills', 'terminus', 'SKILL.md')
+
+const installHarnessAssets = () => {
+  const appRoot = process.env.APP_ROOT || process.cwd()
+  const cliSource = path.join(appRoot, 'dist-cli', 'terminus.js')
+  const skillSource = path.join(appRoot, 'skill', 'terminus', 'SKILL.md')
+  const binDir = getHarnessBinDir()
+  const cliTarget = path.join(binDir, 'terminus.mjs')
+
+  fs.mkdirSync(binDir, { recursive: true })
+  fs.mkdirSync(path.dirname(getHarnessSkillPath()), { recursive: true })
+  fs.mkdirSync(path.join(getHarnessDir(), '.claude-plugin'), { recursive: true })
+
+  if (fs.existsSync(cliSource)) {
+    fs.copyFileSync(cliSource, cliTarget)
+  } else {
+    console.error(`Terminus CLI build not found at ${cliSource}. Run: npm run cli:build`)
   }
+
+  if (fs.existsSync(skillSource)) {
+    fs.copyFileSync(skillSource, getHarnessSkillPath())
+  } else {
+    console.error(`Terminus skill not found at ${skillSource}.`)
+  }
+
+  fs.writeFileSync(path.join(getHarnessDir(), '.claude-plugin', 'plugin.json'), `${JSON.stringify({
+    name: 'terminus',
+    version: app.getVersion(),
+    description: 'Control the Terminus canvas through the terminus CLI.'
+  }, null, 2)}\n`, 'utf-8')
+
+  // The shims run the CLI with the Electron binary in Node mode, so users do
+  // not need a separate Node.js install. ELECTRON_RUN_AS_NODE is set only for
+  // the CLI process, never for the terminal itself.
+  fs.writeFileSync(path.join(binDir, 'terminus.cmd'), [
+    '@echo off',
+    'setlocal',
+    'set ELECTRON_RUN_AS_NODE=1',
+    `"${process.execPath}" "${cliTarget}" %*`,
+    ''
+  ].join('\r\n'), 'utf-8')
+
+  const toPosix = (value: string) => value.replace(/\\/g, '/')
+  const shimPath = path.join(binDir, 'terminus')
+  fs.writeFileSync(shimPath, [
+    '#!/bin/sh',
+    `ELECTRON_RUN_AS_NODE=1 exec "${toPosix(process.execPath)}" "${toPosix(cliTarget)}" "$@"`,
+    ''
+  ].join('\n'), 'utf-8')
+  if (process.platform !== 'win32') fs.chmodSync(shimPath, 0o755)
 }
 
-const writeRuntimeBridgeStateFile = (projectPath: string) => {
-  if (!projectPath || !fs.existsSync(projectPath)) return
-
-  const state = getRuntimeBridgeState(projectPath)
-  if (!state) return
-
-  const terminusPath = path.join(projectPath, '.terminus')
-  if (!fs.existsSync(terminusPath)) return
-
-  try {
-    fs.writeFileSync(
-      path.join(terminusPath, 'runtime-bridge.json'),
-      JSON.stringify(state, null, 2),
-      'utf-8'
-    )
-  } catch (error) {
-    console.error(`Failed to write runtime bridge state for ${projectPath}:`, error)
+const buildTerminusEnvironment = (session: ScopedRuntimeSession) => {
+  const environment: Record<string, string> = {
+    TERMINUS_NODE_ID: session.orchestratorNodeId,
+    TERMINUS_PROJECT_PATH: session.projectPath,
+    TERMINUS_ROLE: session.role,
+    TERMINUS_SESSION: session.token,
+    TERMINUS_SKILL_PATH: getHarnessSkillPath()
   }
+  const bridgeUrl = getRuntimeBridgeUrl()
+  if (bridgeUrl) environment.TERMINUS_BRIDGE_URL = bridgeUrl
+  return environment
 }
 
-const refreshRuntimeBridgeStateFiles = () => {
-  const projectPaths = new Set<string>()
-
-  if (activeProjectPath) {
-    projectPaths.add(activeProjectPath)
+const buildShellEnvironment = (extra: Record<string, string>) => {
+  const environment: Record<string, string> = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (typeof value === 'string' && key !== 'ELECTRON_RUN_AS_NODE') environment[key] = value
   }
-
-  for (const projectPath of runtimeSessionsMirror.keys()) {
-    projectPaths.add(projectPath)
-  }
-
-  for (const projectPath of projectPaths) {
-    writeRuntimeBridgeStateFile(projectPath)
-  }
-}
-
-const getMcpServerStatus = () => {
-  const config = readMcpServerConfig()
-  const internalScriptPath = resolveInternalMcpScriptPath()
-  const effectiveProjectPath = activeProjectPath || config.projectPath
-
-  return {
-    running: Boolean(mcpServerProcess && !mcpServerProcess.killed),
-    pid: mcpServerProcess?.pid ?? null,
-    startedAt: mcpServerStartedAt,
-    lastExitCode: mcpServerLastExitCode,
-    lastError: mcpServerLastError,
-    launchMode: config.launchMode,
-    autoStart: config.autoStart,
-    projectPath: config.projectPath,
-    effectiveProjectPath,
-    workingDirectory: config.workingDirectory,
-    commandPreview: config.launchMode === 'internal'
-      ? `${process.execPath} ${internalScriptPath}`
-      : [config.command, ...config.args].filter(Boolean).join(' '),
-    internalScriptPath,
-    internalScriptExists: fs.existsSync(internalScriptPath),
-    runtimeBridgeToken,
-    runtimeBridgeUrl: getRuntimeBridgeUrl(),
-    logs: mcpServerLogs
-  }
-}
-
-const stopMcpServer = () => {
-  if (!mcpServerProcess) {
-    return { success: false, error: 'MCP server is not running.' }
-  }
-
-  try {
-    mcpServerProcess.kill()
-    return { success: true }
-  } catch (err: any) {
-    return { success: false, error: err.message }
-  }
-}
-
-const startMcpServer = () => {
-  if (mcpServerProcess && !mcpServerProcess.killed) {
-    return { success: true, status: getMcpServerStatus() }
-  }
-
-  const config = readMcpServerConfig()
-  const env = {
-    ...process.env,
-    TERMINUS_PROJECT_PATH: activeProjectPath || config.projectPath || process.env.TERMINUS_PROJECT_PATH || '',
-    TERMINUS_RUNTIME_BRIDGE_URL: getRuntimeBridgeUrl() || '',
-    TERMINUS_RUNTIME_BRIDGE_TOKEN: runtimeBridgeToken
-  }
-
-  try {
-    let child: ChildProcessWithoutNullStreams
-
-    if (config.launchMode === 'custom') {
-      if (!config.command.trim()) {
-        return { success: false, error: 'Custom MCP command is empty.' }
-      }
-
-      child = spawn(config.command, config.args, {
-        cwd: config.workingDirectory || process.cwd(),
-        env,
-        shell: true,
-        stdio: 'pipe'
-      })
-    } else {
-      const scriptPath = resolveInternalMcpScriptPath()
-
-      if (!fs.existsSync(scriptPath)) {
-        return { success: false, error: `Internal MCP build not found at ${scriptPath}. Run: npm run mcp:build` }
-      }
-
-      child = spawn(process.execPath, [scriptPath], {
-        cwd: config.workingDirectory || process.cwd(),
-        env: {
-          ...env,
-          ELECTRON_RUN_AS_NODE: '1'
-        },
-        stdio: 'pipe'
-      })
-    }
-
-    mcpServerProcess = child
-    mcpServerStartedAt = new Date().toISOString()
-    mcpServerLastExitCode = null
-    mcpServerLastError = null
-    mcpServerLogs = ''
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      appendMcpLog(chunk.toString('utf-8'))
-      emitMcpStatus()
-    })
-
-    child.stderr.on('data', (chunk: Buffer) => {
-      appendMcpLog(chunk.toString('utf-8'))
-      emitMcpStatus()
-    })
-
-    child.on('error', (error) => {
-      mcpServerLastError = error.message
-      appendMcpLog(`\n[error] ${error.message}\n`)
-      emitMcpStatus()
-    })
-
-    child.on('exit', (code) => {
-      mcpServerLastExitCode = code
-      mcpServerProcess = null
-      mcpServerStartedAt = null
-      emitMcpStatus()
-    })
-
-    emitMcpStatus()
-
-    return { success: true, status: getMcpServerStatus() }
-  } catch (err: any) {
-    mcpServerLastError = err.message
-    return { success: false, error: err.message }
-  }
+  // Windows keeps PATH as "Path"; reuse the existing key instead of adding a duplicate.
+  const pathKey = Object.keys(environment).find((key) => key.toUpperCase() === 'PATH') || 'PATH'
+  environment[pathKey] = [getHarnessBinDir(), environment[pathKey]].filter(Boolean).join(path.delimiter)
+  return { ...environment, ...extra }
 }
 
 type AgentRuntimeRole = 'shell' | 'worker' | 'orchestrator'
-type AgentProvider = 'codex' | 'claude' | 'opencode' | 'kimi' | 'custom'
+type AgentProvider = 'codex' | 'claude' | 'gemini' | 'opencode' | 'kimi' | 'custom'
 
 type ShellAgentConfiguration = {
   id: string
@@ -325,194 +166,214 @@ type ShellAgentConfiguration = {
   role: AgentRuntimeRole
   provider: AgentProvider
   command?: string
+  // Harness conversation id; set by Terminus (Claude) or discovered after launch.
+  sessionId?: string | null
+  // true when restoring a terminal: continue `sessionId` instead of starting fresh
+  resume?: boolean
 }
 
 const AGENT_RUNTIME_ROLES: AgentRuntimeRole[] = ['shell', 'worker', 'orchestrator']
-const AGENT_PROVIDERS: AgentProvider[] = ['codex', 'claude', 'opencode', 'kimi', 'custom']
-
-const MISSION_MCP_TOOLS = [
-  'terminus_missions_list',
-  'terminus_mission_get',
-  'terminus_mission_create',
-  'terminus_mission_update',
-  'terminus_mission_get_active',
-  'terminus_mission_set_active',
-  'terminus_mission_transition',
-  'terminus_mission_task_create',
-  'terminus_mission_task_update',
-  'terminus_mission_submit_report'
-]
-
-const RUNTIME_MCP_TOOLS = [
-  'terminus_runtime_capabilities',
-  'terminus_runtime_list_panels',
-  'terminus_graph_list_connected',
-  'terminus_terminal_open',
-  'terminus_terminal_read',
-  'terminus_terminal_write',
-  'terminus_panel_close',
-  'terminus_browser_open',
-  'terminus_browser_update',
-  'terminus_browser_list',
-  'terminus_browser_snapshot',
-  'terminus_browser_get_element',
-  'terminus_browser_click',
-  'terminus_browser_type',
-  'terminus_browser_select',
-  'terminus_browser_hover',
-  'terminus_browser_focus',
-  'terminus_browser_evaluate',
-  'terminus_browser_wait',
-  'terminus_browser_navigate',
-  'terminus_browser_get_url',
-  'terminus_browser_get_title',
-  'terminus_browser_reload',
-  'terminus_browser_back',
-  'terminus_browser_forward',
-  'terminus_browser_screenshot',
-  'terminus_browser_get_console'
-]
-
-const ORCHESTRATOR_MCP_TOOLS = [...RUNTIME_MCP_TOOLS, ...MISSION_MCP_TOOLS]
-const WORKER_MCP_TOOLS = [...RUNTIME_MCP_TOOLS]
+const AGENT_PROVIDERS: AgentProvider[] = ['codex', 'claude', 'gemini', 'opencode', 'kimi', 'custom']
 
 const encodePowerShellNativeArgument = (value: string) => value
   .replace(/"/g, '\\"')
   .replace(/'/g, "''")
 
-const codexConfigOverride = (key: string, value: unknown) => {
-  const assignment = `${key}=${JSON.stringify(value)}`
-  return `-c '${encodePowerShellNativeArgument(assignment)}'`
-}
+// Terminals run PowerShell on Windows and a POSIX shell elsewhere.
+const quoteShellArgument = (value: string) => process.platform === 'win32'
+  ? `'${encodePowerShellNativeArgument(value)}'`
+  : `'${value.replace(/'/g, `'\\''`)}'`
 
-const quotePowerShellArgument = (value: string) => `'${value.replace(/'/g, "''")}'`
+const codexConfigOverride = (key: string, value: unknown) => `-c ${quoteShellArgument(`${key}=${JSON.stringify(value)}`)}`
 
-let cachedCodexMcpServerNames: string[] | null = null
-
-const listConfiguredCodexMcpServerNames = () => {
-  if (cachedCodexMcpServerNames) return cachedCodexMcpServerNames
-
-  try {
-    const result = spawnSync('codex', ['mcp', 'list', '--json'], {
-      encoding: 'utf-8',
-      shell: process.platform === 'win32',
-      windowsHide: true,
-      timeout: 10000
-    })
-    if (result.status !== 0 || !result.stdout) return []
-    const parsed = JSON.parse(result.stdout)
-    cachedCodexMcpServerNames = Array.isArray(parsed)
-      ? parsed.map((server) => server?.name).filter((name): name is string => typeof name === 'string')
-      : []
-    return cachedCodexMcpServerNames
-  } catch (error) {
-    console.warn('Failed to inspect global Codex MCP configuration:', error)
-    return []
-  }
-}
+// Windows PowerShell 5.1 does not quote native arguments that contain both
+// double quotes and spaces, so a TOML string like key="a b" is split at every
+// space. Codex parses -c values as TOML and falls back to a raw string when
+// parsing fails, so free text is passed unquoted (and without double quotes).
+const codexConfigTextOverride = (key: string, text: string) => (
+  `-c ${quoteShellArgument(`${key}=${text.replace(/"/g, '')}`)}`
+)
 
 const buildMissionDispatchPrompt = (mission: Mission) => [
   `Terminus mission ${mission.id} is active and RUNNING. Start it now.`,
-  'First call terminus_mission_get_active and terminus_graph_list_connected.',
+  'Use the terminus CLI from your shell (run terminus skill first if you have not read the guide).',
+  'Run terminus mission active and terminus graph.',
   'Create mission tasks before delegating work, and use only nodes connected to this orchestrator.',
   'Execute the objective now; do not wait for another user prompt.',
   'Update task status with evidence, submit a final mission report, and transition the mission only when every acceptance criterion is satisfied.'
 ].join(' ')
 
-const buildCodexMcpCommand = (baseCommand: string, enabledTools: string[], mission?: Mission | null) => {
-  const mcpScriptPath = resolveInternalMcpScriptPath()
-  if (!fs.existsSync(mcpScriptPath)) {
-    throw new Error(`Internal MCP build not found at ${mcpScriptPath}. Run: npm run mcp:build`)
-  }
+const buildAgentHint = (role: 'worker' | 'orchestrator', nodeId: string) => [
+  `You are running inside a Terminus canvas terminal as the ${role} node ${nodeId}.`,
+  `Control other canvas nodes (agent terminals, browser panels${role === 'orchestrator' ? ', missions' : ''})`,
+  'only through the terminus CLI, run from your shell tool.',
+  'Before your first canvas action run terminus skill to read the full guide, then terminus whoami.'
+].join(' ')
 
-  const envVars = [
-    'ELECTRON_RUN_AS_NODE',
-    'TERMINUS_PROJECT_PATH',
-    'TERMINUS_RUNTIME_BRIDGE_URL',
-    'TERMINUS_RUNTIME_BRIDGE_TOKEN',
-    'TERMINUS_ORCHESTRATOR_NODE_ID',
-    'TERMINUS_MCP_ROLE'
-  ]
-
-  const globalMcpOverrides = listConfiguredCodexMcpServerNames()
-    .filter((name) => name !== 'terminus' && /^[A-Za-z0-9_-]+$/.test(name))
-    .map((name) => codexConfigOverride(`mcp_servers.${name}.enabled`, false))
-
-  const commandParts = [
-    baseCommand,
-    codexConfigOverride('features.apps', false),
-    codexConfigOverride('apps._default.enabled', false),
-    ...globalMcpOverrides,
-    codexConfigOverride('mcp_servers.terminus.command', process.execPath),
-    codexConfigOverride('mcp_servers.terminus.args', [mcpScriptPath]),
-    codexConfigOverride('mcp_servers.terminus.env_vars', envVars),
-    codexConfigOverride('mcp_servers.terminus.enabled', true),
-    codexConfigOverride('mcp_servers.terminus.enabled_tools', enabledTools),
-    codexConfigOverride('mcp_servers.terminus.required', true),
-    codexConfigOverride('mcp_servers.terminus.startup_timeout_sec', 15),
-    codexConfigOverride('mcp_servers.terminus.tool_timeout_sec', 60)
-  ]
-
-  if (mission?.status === 'running') {
-    commandParts.push(quotePowerShellArgument(buildMissionDispatchPrompt(mission)))
-  }
-
-  return commandParts.join(' ')
+type AgentLaunch = {
+  command: string
+  environment: Record<string, string>
+  // true when the mission dispatch prompt is already part of the command line
+  embedsMissionPrompt: boolean
+  // conversation id known at launch time (Claude, or any resumed session)
+  sessionId: string | null
+  resumed: boolean
 }
 
-const OPENCODE_MCP_SERVER_NAME = 'terminus'
+// Inserts a subcommand right after the executable of a user-editable command,
+// e.g. `codex --yolo` -> `codex resume <id> --yolo`.
+const withSubcommand = (baseCommand: string, subcommand: string[]) => {
+  const match = baseCommand.trim().match(/^("[^"]*"|'[^']*'|\S+)(.*)$/)
+  if (!match) return [baseCommand, ...subcommand].join(' ')
+  return [match[1], ...subcommand].join(' ') + match[2]
+}
 
-const buildOpenCodeAgentConfig = ({
-  projectPath,
-  mcpScriptPath,
-  runtimeBridgeUrl,
-  runtimeBridgeToken,
-  orchestratorNodeId,
-  mcpRole,
-  enabledTools
-}: {
-  projectPath: string
-  mcpScriptPath: string
-  runtimeBridgeUrl: string
-  runtimeBridgeToken: string
-  orchestratorNodeId: string
-  mcpRole: 'orchestrator' | 'worker'
-  enabledTools: string[]
-}) => {
-  if (!fs.existsSync(mcpScriptPath)) {
-    throw new Error(`Internal MCP build not found at ${mcpScriptPath}. Run: npm run mcp:build`)
+// Builds the harness command line. Each provider receives the Terminus skill in
+// its own native, session-only way; nothing is written to the user's global or
+// project configuration. With `resumeSessionId` the harness reopens that
+// conversation instead of starting a new one.
+const buildAgentLaunch = (
+  provider: AgentProvider,
+  baseCommand: string,
+  role: 'worker' | 'orchestrator',
+  nodeId: string,
+  projectPath: string,
+  mission: Mission | null,
+  resumeSessionId: string | null
+): AgentLaunch => {
+  const hint = buildAgentHint(role, nodeId)
+  const missionPrompt = mission && !resumeSessionId ? buildMissionDispatchPrompt(mission) : null
+
+  switch (provider) {
+    case 'codex': {
+      const command = resumeSessionId
+        ? withSubcommand(baseCommand, ['resume', quoteShellArgument(resumeSessionId)])
+        : baseCommand
+      return {
+        command: [
+          command,
+          // The CLI talks to the local runtime bridge over 127.0.0.1.
+          codexConfigOverride('sandbox_workspace_write.network_access', true),
+          codexConfigTextOverride('developer_instructions', hint),
+          ...(missionPrompt ? [quoteShellArgument(missionPrompt)] : [])
+        ].join(' '),
+        environment: {},
+        embedsMissionPrompt: Boolean(missionPrompt),
+        sessionId: resumeSessionId,
+        resumed: Boolean(resumeSessionId)
+      }
+    }
+    case 'claude': {
+      // Claude accepts a caller-chosen id, so the session is known up front.
+      // A session without any message has no transcript and cannot be resumed;
+      // it is started fresh under the same id.
+      const resumed = Boolean(resumeSessionId && claudeTranscriptExists(projectPath, resumeSessionId))
+      const sessionId = resumeSessionId || randomUUID()
+      return {
+        // The prompt goes first: --allowedTools is variadic and would swallow it.
+        command: [
+          baseCommand,
+          ...(missionPrompt ? [quoteShellArgument(missionPrompt)] : []),
+          resumed ? '--resume' : '--session-id', quoteShellArgument(sessionId),
+          '--allowedTools', quoteShellArgument('Bash(terminus:*)'),
+          '--plugin-dir', quoteShellArgument(getHarnessDir()),
+          '--append-system-prompt', quoteShellArgument(hint)
+        ].join(' '),
+        environment: {},
+        embedsMissionPrompt: Boolean(missionPrompt),
+        sessionId,
+        resumed
+      }
+    }
+    case 'gemini':
+      return {
+        command: resumeSessionId
+          // The resumed conversation already contains the Terminus bootstrap.
+          ? [baseCommand, '--resume', quoteShellArgument(resumeSessionId)].join(' ')
+          : [
+            baseCommand,
+            '--prompt-interactive',
+            quoteShellArgument(missionPrompt ? `${hint} ${missionPrompt}` : `${hint} Do that now, then wait for instructions.`)
+          ].join(' '),
+        environment: {},
+        embedsMissionPrompt: Boolean(missionPrompt),
+        sessionId: resumeSessionId,
+        resumed: Boolean(resumeSessionId)
+      }
+    case 'opencode':
+      // OpenCode merges OPENCODE_CONFIG_CONTENT over the user's config for this
+      // process only; `instructions` loads the skill as a rules file.
+      return {
+        command: resumeSessionId
+          ? [baseCommand, '--session', quoteShellArgument(resumeSessionId)].join(' ')
+          : baseCommand,
+        environment: {
+          OPENCODE_CONFIG_CONTENT: JSON.stringify({ instructions: [getHarnessSkillPath()] })
+        },
+        embedsMissionPrompt: false,
+        sessionId: resumeSessionId,
+        resumed: Boolean(resumeSessionId)
+      }
+    default:
+      // Kimi and custom commands get the CLI on PATH and the TERMINUS_*
+      // environment; the mission prompt tells them to read `terminus skill`.
+      // They have no resumable session, so they always start fresh.
+      return { command: baseCommand, environment: {}, embedsMissionPrompt: false, sessionId: null, resumed: false }
+  }
+}
+
+const DISCOVERABLE_PROVIDERS = new Set<AgentProvider>(['codex', 'opencode', 'gemini'])
+const agentSessionWatchers = new Map<string, NodeJS.Timeout>()
+
+const stopAgentSessionWatch = (nodeId: string) => {
+  const timer = agentSessionWatchers.get(nodeId)
+  if (timer) clearTimeout(timer)
+  agentSessionWatchers.delete(nodeId)
+}
+
+const recordAgentSession = (nodeId: string, sessionId: string) => {
+  const configuration = shellAgentConfigurations.get(nodeId)
+  if (configuration) shellAgentConfigurations.set(nodeId, { ...configuration, sessionId })
+  win?.webContents.send('agent-session-discovered', { id: nodeId, sessionId })
+}
+
+// Codex, OpenCode and Gemini pick their own session id, so it is discovered by
+// polling the harness session store for a new session in the project folder.
+// Polls quickly at first, then slowly (Codex only creates the session when the
+// first message is sent), and stops when the terminal is replaced or exits.
+const watchAgentSession = (nodeId: string, provider: AgentProvider, projectPath: string) => {
+  stopAgentSessionWatch(nodeId)
+  if (!DISCOVERABLE_PROVIDERS.has(provider)) return
+
+  const ptyProcess = activeShells.get(nodeId)
+  const launchedAt = Date.now()
+  const deadline = launchedAt + 6 * 60 * 60 * 1000
+
+  const poll = async () => {
+    agentSessionWatchers.delete(nodeId)
+    if (!ptyProcess || activeShells.get(nodeId) !== ptyProcess || Date.now() > deadline) return
+
+    const claimed = new Set<string>()
+    for (const [otherId, configuration] of shellAgentConfigurations) {
+      if (otherId !== nodeId && configuration.sessionId) claimed.add(configuration.sessionId)
+    }
+
+    try {
+      const sessionId = await discoverAgentSession(provider as DiscoverableProvider, projectPath, launchedAt, claimed)
+      if (activeShells.get(nodeId) !== ptyProcess) return
+      if (sessionId) {
+        recordAgentSession(nodeId, sessionId)
+        return
+      }
+    } catch (error) {
+      console.warn(`Failed to discover ${provider} session for ${nodeId}:`, error)
+    }
+
+    const elapsed = Date.now() - launchedAt
+    agentSessionWatchers.set(nodeId, setTimeout(poll, elapsed < 2 * 60 * 1000 ? 4000 : 20000))
   }
 
-  // OpenCode prefixes every MCP tool with the sanitized server name
-  // (`McpCatalog.toolName`), and our MCP tool names already start with
-  // `terminus_`, so the exposed ids are `terminus_terminus_*`.
-  const toolPrefix = `${OPENCODE_MCP_SERVER_NAME}_`
-  const exposedTools = Object.fromEntries(
-    enabledTools.map((tool) => [`${toolPrefix}${tool}`, true])
-  )
-
-  return JSON.stringify({
-    mcp: {
-      [OPENCODE_MCP_SERVER_NAME]: {
-        type: 'local',
-        command: [process.execPath, mcpScriptPath],
-        enabled: true,
-        timeout: 15000,
-        environment: {
-          ELECTRON_RUN_AS_NODE: '1',
-          TERMINUS_PROJECT_PATH: projectPath,
-          TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
-          TERMINUS_RUNTIME_BRIDGE_TOKEN: runtimeBridgeToken,
-          TERMINUS_ORCHESTRATOR_NODE_ID: orchestratorNodeId,
-          TERMINUS_MCP_ROLE: mcpRole
-        }
-      }
-    },
-    tools: {
-      [`${toolPrefix}*`]: false,
-      ...exposedTools
-    }
-  })
+  agentSessionWatchers.set(nodeId, setTimeout(poll, 3000))
 }
 
 const missionDispatchKey = (projectPath: string, missionId: string, nodeId: string) => (
@@ -614,12 +475,14 @@ const createShellSession = ({
   id,
   cwd,
   initialCommand,
-  environment
+  environment,
+  role = 'shell'
 }: {
   id: string
   cwd?: string
   initialCommand?: string
   environment?: Record<string, string>
+  role?: ScopedSessionRole
 }) => {
   const targetCwd = cwd && fs.existsSync(cwd) ? cwd : os.homedir()
   const sessionProjectPath = cwd || targetCwd
@@ -635,6 +498,9 @@ const createShellSession = ({
   let ptyProcess: any
 
   try {
+    // Every terminal gets its own scoped session; the TERMINUS_* variables are
+    // how the `terminus` CLI identifies the node it runs in.
+    const scopedSession = scopedSessionAuthority.issue(sessionProjectPath, id, role)
     const shellCmd = isWindows ? 'powershell.exe' : (process.env.SHELL || 'bash')
     const shellArgs = isWindows ? [] : ['-i']
 
@@ -643,10 +509,10 @@ const createShellSession = ({
       cols: dimensions.cols,
       rows: dimensions.rows,
       cwd: targetCwd,
-      env: {
-        ...process.env,
+      env: buildShellEnvironment({
+        ...buildTerminusEnvironment(scopedSession),
         ...(environment || {})
-      } as any
+      })
     })
 
     activeShells.set(id, ptyProcess)
@@ -679,7 +545,7 @@ const createShellSession = ({
       // with the same id), this exit event can fire AFTER the replacement is
       // registered. Guard by identity so a stale exit does not delete the new
       // session or revoke its scoped token (which would freeze terminal input
-      // and break orchestrator MCP auth).
+      // and break the agent's CLI access).
       if (activeShells.get(id) !== ptyProcess) return
       win?.webContents.send('shell-exit', { id })
       activeShells.delete(id)
@@ -690,6 +556,7 @@ const createShellSession = ({
 
     return { success: true }
   } catch (err: any) {
+    scopedSessionAuthority.revokeNode(id)
     console.error('Failed to spawn background native terminal session:', err)
     return { success: false, error: err.message }
   }
@@ -703,7 +570,6 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
   if (!AGENT_PROVIDERS.includes(provider)) return { success: false, error: `Unsupported agent provider: ${provider}` }
 
   killShellSession(id)
-  scopedSessionAuthority.revokeNode(id)
   win?.webContents.send('shell-reset', { id })
 
   if (role === 'shell') {
@@ -715,168 +581,59 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
   const defaultCommands: Record<AgentProvider, string> = {
     codex: 'codex',
     claude: 'claude',
+    gemini: 'gemini',
     opencode: 'opencode',
     kimi: 'kimi',
     custom: ''
   }
   const baseCommand = configuration.command?.trim() || defaultCommands[provider]
   if (!baseCommand) return { success: false, error: 'Agent command is required.' }
+  if (!getRuntimeBridgeUrl()) return { success: false, error: 'Runtime bridge is not available.' }
 
-  if (role === 'worker') {
-    const runtimeBridgeUrl = getRuntimeBridgeUrl()
-    const canInjectMcp = (provider === 'codex' || provider === 'opencode') && Boolean(runtimeBridgeUrl)
-    if (canInjectMcp && runtimeBridgeUrl) {
-      try {
-        const scopedSession = scopedSessionAuthority.issue(projectPath, id, 'worker')
-
-        let launchCommand: string
-        let environment: Record<string, string>
-        if (provider === 'opencode') {
-          launchCommand = baseCommand
-          environment = {
-            OPENCODE_CONFIG_CONTENT: buildOpenCodeAgentConfig({
-              projectPath,
-              mcpScriptPath: resolveInternalMcpScriptPath(),
-              runtimeBridgeUrl,
-              runtimeBridgeToken: scopedSession.token,
-              orchestratorNodeId: id,
-              mcpRole: 'worker',
-              enabledTools: WORKER_MCP_TOOLS
-            }),
-            TERMINUS_AGENT_ROLE: 'worker',
-            TERMINUS_AGENT_NODE_ID: id,
-            TERMINUS_PROJECT_PATH: projectPath,
-            TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
-            TERMINUS_RUNTIME_BRIDGE_TOKEN: scopedSession.token,
-            TERMINUS_ORCHESTRATOR_NODE_ID: id,
-            TERMINUS_MCP_ROLE: 'worker'
-          }
-        } else {
-          launchCommand = buildCodexMcpCommand(baseCommand, WORKER_MCP_TOOLS)
-          environment = {
-            ELECTRON_RUN_AS_NODE: '1',
-            TERMINUS_AGENT_ROLE: 'worker',
-            TERMINUS_AGENT_NODE_ID: id,
-            TERMINUS_PROJECT_PATH: projectPath,
-            TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
-            TERMINUS_RUNTIME_BRIDGE_TOKEN: scopedSession.token,
-            TERMINUS_ORCHESTRATOR_NODE_ID: id,
-            TERMINUS_MCP_ROLE: 'worker'
-          }
-        }
-
-        const result = createShellSession({
-          id,
-          cwd: projectPath,
-          initialCommand: launchCommand,
-          environment
-        })
-        if (!result.success) {
-          scopedSessionAuthority.revokeNode(id)
-        } else {
-          shellAgentConfigurations.set(id, configuration)
-        }
-        return { ...result, launchCommand, expiresAt: scopedSession.expiresAt }
-      } catch (error) {
-        scopedSessionAuthority.revokeNode(id)
-        return { success: false, error: error instanceof Error ? error.message : String(error) }
-      }
-    }
-
-    const result = createShellSession({
-      id,
-      cwd: projectPath,
-      initialCommand: baseCommand,
-      environment: {
-        TERMINUS_AGENT_ROLE: 'worker',
-        TERMINUS_AGENT_NODE_ID: id,
-        TERMINUS_PROJECT_PATH: projectPath
-      }
-    })
-    if (result.success) shellAgentConfigurations.set(id, configuration)
-    return result
-  }
-
-  if (provider !== 'codex' && provider !== 'opencode') {
-    return {
-      success: false,
-      error: 'Orchestrator MCP injection is currently available for Codex and OpenCode. Other provider adapters are planned next.'
-    }
-  }
-
-  const runtimeBridgeUrl = getRuntimeBridgeUrl()
-  if (!runtimeBridgeUrl) return { success: false, error: 'Runtime bridge is not available.' }
-
-  let scopedSession: ScopedRuntimeSession
   try {
-    const activeMission = await missionStore.getActive(projectPath)
+    const resumeSessionId = configuration.resume && configuration.sessionId ? configuration.sessionId : null
+    const activeMission = role === 'orchestrator' ? await missionStore.getActive(projectPath) : null
     const launchMission = activeMission?.status === 'running' && (
       !activeMission.orchestratorNodeId || activeMission.orchestratorNodeId === id
     ) ? activeMission : null
 
-    scopedSession = scopedSessionAuthority.issue(projectPath, id, 'orchestrator')
-
-    let launchCommand: string
-    let environment: Record<string, string>
-    if (provider === 'opencode') {
-      // OpenCode picks up the Terminus MCP server and tool whitelist from the
-      // inline runtime config override. Nothing is written to the user's
-      // global or project config files.
-      launchCommand = baseCommand
-      environment = {
-        OPENCODE_CONFIG_CONTENT: buildOpenCodeAgentConfig({
-          projectPath,
-          mcpScriptPath: resolveInternalMcpScriptPath(),
-          runtimeBridgeUrl,
-          runtimeBridgeToken: scopedSession.token,
-          orchestratorNodeId: id,
-          mcpRole: 'orchestrator',
-          enabledTools: ORCHESTRATOR_MCP_TOOLS
-        }),
-        TERMINUS_PROJECT_PATH: projectPath,
-        TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
-        TERMINUS_RUNTIME_BRIDGE_TOKEN: scopedSession.token,
-        TERMINUS_ORCHESTRATOR_NODE_ID: id,
-        TERMINUS_MCP_ROLE: 'orchestrator'
-      }
-    } else {
-      launchCommand = buildCodexMcpCommand(baseCommand, ORCHESTRATOR_MCP_TOOLS, launchMission)
-      environment = {
-        ELECTRON_RUN_AS_NODE: '1',
-        TERMINUS_PROJECT_PATH: projectPath,
-        TERMINUS_RUNTIME_BRIDGE_URL: runtimeBridgeUrl,
-        TERMINUS_RUNTIME_BRIDGE_TOKEN: scopedSession.token,
-        TERMINUS_ORCHESTRATOR_NODE_ID: id,
-        TERMINUS_MCP_ROLE: 'orchestrator'
-      }
-    }
-
+    const launch = buildAgentLaunch(provider, baseCommand, role, id, projectPath, launchMission, resumeSessionId)
     const result = createShellSession({
       id,
       cwd: projectPath,
-      initialCommand: launchCommand,
-      environment
+      initialCommand: launch.command,
+      environment: launch.environment,
+      role
     })
-    if (!result.success) {
-      scopedSessionAuthority.revokeNode(id)
-    } else {
-      shellAgentConfigurations.set(id, configuration)
-      if (provider === 'codex' && launchMission) {
-        // The Codex launch command embeds the dispatch prompt, so mark it as
-        // dispatched to avoid double-sending. OpenCode's TUI cannot take a
-        // prompt argument, so it always falls through to the deferred PTY
-        // dispatch below.
-        dispatchedMissions.add(missionDispatchKey(projectPath, launchMission.id, id))
-      } else if (activeMission?.status === 'running') {
-        // The orchestrator's launch command is written ~100ms after spawn, so the
-        // dispatch prompt must not be written before it (it would land in the shell
+    if (!result.success) return result
+
+    shellAgentConfigurations.set(id, { ...configuration, sessionId: launch.sessionId, resume: false })
+    if (!launch.sessionId) watchAgentSession(id, provider, projectPath)
+
+    if (activeMission?.status === 'running') {
+      const dispatchKey = missionDispatchKey(projectPath, activeMission.id, id)
+      if (launch.resumed || (launchMission && launch.embedsMissionPrompt)) {
+        // Either the launch command carries the dispatch prompt, or the resumed
+        // conversation has already received it.
+        dispatchedMissions.add(dispatchKey)
+      } else {
+        // The launch command is written ~100ms after spawn, so the dispatch
+        // prompt must not be written before it (it would land in the shell
         // instead of the agent). Defer until the agent is up.
         setTimeout(() => dispatchMissionIfPossible(projectPath, activeMission), 1200)
       }
     }
-    return { ...result, launchCommand, expiresAt: scopedSession.expiresAt }
+
+    const session = scopedSessionAuthority.getByNode(id)
+    return {
+      ...result,
+      launchCommand: launch.command,
+      agentSessionId: launch.sessionId,
+      resumed: launch.resumed,
+      expiresAt: session?.expiresAt
+    }
   } catch (error) {
-    scopedSessionAuthority.revokeNode(id)
+    killShellSession(id)
     return { success: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
@@ -917,6 +674,7 @@ const getShellBufferSnapshot = (id: string) => ({
 })
 
 const killShellSession = (id: string) => {
+  stopAgentSessionWatch(id)
   scopedSessionAuthority.revokeNode(id)
   shellAgentConfigurations.delete(id)
   clearMissionDispatchesForNode(id)
@@ -974,9 +732,7 @@ const listRuntimePanels = (projectPath?: string | null) => {
     })
   }
 
-type RuntimeBridgeRequestContext =
-  | { kind: 'legacy' }
-  | { kind: 'scoped'; session: ScopedRuntimeSession }
+type RuntimeBridgeRequestContext = { kind: 'scoped'; session: ScopedRuntimeSession }
 
 class RuntimeBridgeAuthorizationError extends Error {
   constructor(message: string) {
@@ -991,11 +747,6 @@ const resolveBridgeProjectPath = (
   context: RuntimeBridgeRequestContext,
   requestedProjectPath?: string | null
 ) => {
-  if (context.kind === 'legacy') {
-    if (!requestedProjectPath) throw new Error('projectPath is required.')
-    return requestedProjectPath
-  }
-
   if (
     requestedProjectPath &&
     normalizeProjectPath(requestedProjectPath) !== normalizeProjectPath(context.session.projectPath)
@@ -1005,12 +756,7 @@ const resolveBridgeProjectPath = (
   return context.session.projectPath
 }
 
-const requireScopedContext = (context: RuntimeBridgeRequestContext) => {
-  if (context.kind !== 'scoped') {
-    throw new RuntimeBridgeAuthorizationError('A scoped runtime session is required for runtime control.')
-  }
-  return context.session
-}
+const requireScopedContext = (context: RuntimeBridgeRequestContext) => context.session
 
 const requireOrchestratorContext = (context: RuntimeBridgeRequestContext) => {
   const session = requireScopedContext(context)
@@ -1053,6 +799,253 @@ const requireBrowserPanelAccess = (
     throw new Error(`Panel is not a browser: ${panelId}`)
   }
   return access
+}
+
+const requireAndroidPanelAccess = (
+  context: RuntimeBridgeRequestContext,
+  panelId: string
+) => {
+  const access = assertConnectedPanelAccess(context, panelId)
+  if (access.panel.type !== 'android') {
+    throw new Error(`Panel is not an Android device: ${panelId}`)
+  }
+  const serial = access.panel.metadata?.android_serial
+  if (typeof serial !== 'string' || !serial) throw new Error(`Android panel has no device serial: ${panelId}`)
+  return { ...access, serial }
+}
+
+const saveScreenshot = (projectPath: string, panelId: string, png: Buffer) => {
+  const screenshotsDir = path.join(resolveProjectStorageDir(projectPath), 'screenshots')
+  fs.mkdirSync(screenshotsDir, { recursive: true })
+  const filePath = path.join(screenshotsDir, `${panelId}-${Date.now()}.png`)
+  fs.writeFileSync(filePath, png)
+  return filePath
+}
+
+const numberField = (payload: Record<string, unknown>, key: string) => {
+  const value = Number(payload[key])
+  if (!Number.isFinite(value)) throw new Error(`${key} must be a number.`)
+  return value
+}
+
+const optionalTarget = (payload: Record<string, unknown>) => ({
+  index: typeof payload.index === 'number' ? payload.index : undefined,
+  text: typeof payload.text === 'string' ? payload.text : undefined,
+  resourceId: typeof payload.resourceId === 'string' ? payload.resourceId : undefined
+})
+
+// Android device actions. The device is resolved from the connected panel;
+// agents never pass a serial for an existing node.
+const handleAndroidAction = async (
+  action: string,
+  payload: Record<string, unknown>,
+  context: RuntimeBridgeRequestContext
+) => {
+  if (action === 'android-devices') {
+    return { devices: await android.listDevices() }
+  }
+
+  if (action === 'android-open') {
+    const scopedSession = requireScopedContext(context)
+    const serial = String(payload.serial || '')
+    if (!serial) throw new Error('serial is required (see terminus android devices).')
+    await android.assertDeviceOnline(serial)
+    const existing = listRuntimePanels(scopedSession.projectPath)
+      .find((panel) => panel.type === 'android' && panel.metadata?.android_serial === serial)
+    if (existing) {
+      return { panelId: existing.id, existing: true, connected: getConnectedPanelIds(scopedSession).has(existing.id) }
+    }
+    const model = (await android.listDevices()).find((item) => item.serial === serial)?.model || null
+    const panelId = `android-${Math.random().toString(36).slice(2, 8)}`
+    const result = await sendRuntimeCommand('create-android-panel', {
+      projectPath: scopedSession.projectPath,
+      panelId,
+      serial,
+      model,
+      name: typeof payload.name === 'string' ? payload.name : undefined,
+      orchestratorNodeId: scopedSession.orchestratorNodeId
+    })
+    return { panelId, ...(result && typeof result === 'object' ? result : {}) }
+  }
+
+  const panelId = String(payload.panelId || '')
+  if (!panelId) throw new Error('panelId is required.')
+  const { session, serial } = requireAndroidPanelAccess(context, panelId)
+
+  switch (action) {
+    case 'android-info': {
+      const [devices, app, size] = await Promise.all([
+        android.listDevices(),
+        android.currentApp(serial).catch(() => null),
+        android.shell(serial, 'wm size').catch(() => '')
+      ])
+      return {
+        panelId,
+        serial,
+        device: devices.find((item) => item.serial === serial) || null,
+        screen: size.trim() || null,
+        foreground: app
+      }
+    }
+    case 'android-screenshot': {
+      const png = await android.screencap(serial)
+      return { ok: true, panelId, path: saveScreenshot(session.projectPath, panelId, png), ...android.pngSize(png) }
+    }
+    case 'android-ui': {
+      const nodes = await android.dumpUi(serial)
+      const limit = Math.max(1, Math.min(Number(payload.limit) || 200, 1000))
+      return { panelId, count: nodes.length, elements: nodes.slice(0, limit) }
+    }
+    case 'android-tap': {
+      if (payload.x !== undefined && payload.y !== undefined) {
+        const x = numberField(payload, 'x')
+        const y = numberField(payload, 'y')
+        if (payload.long) await android.longPress(serial, x, y)
+        else await android.tap(serial, x, y)
+        return { ok: true, x, y }
+      }
+      const node = android.findUiNode(await android.dumpUi(serial), optionalTarget(payload))
+      if (payload.long) await android.longPress(serial, node.center.x, node.center.y)
+      else await android.tap(serial, node.center.x, node.center.y)
+      return { ok: true, element: node }
+    }
+    case 'android-swipe': {
+      const direction = typeof payload.direction === 'string' ? payload.direction : null
+      if (direction) {
+        const png = await android.screencap(serial)
+        const { width, height } = android.pngSize(png)
+        const cx = width / 2
+        const cy = height / 2
+        const dx = width * 0.35
+        const dy = height * 0.3
+        const vectors: Record<string, [number, number, number, number]> = {
+          up: [cx, cy + dy, cx, cy - dy],
+          down: [cx, cy - dy, cx, cy + dy],
+          left: [cx + dx, cy, cx - dx, cy],
+          right: [cx - dx, cy, cx + dx, cy]
+        }
+        const vector = vectors[direction]
+        if (!vector) throw new Error('direction must be up, down, left or right.')
+        await android.swipe(serial, ...vector, Number(payload.durationMs) || 300)
+        return { ok: true, direction }
+      }
+      await android.swipe(
+        serial,
+        numberField(payload, 'x1'), numberField(payload, 'y1'),
+        numberField(payload, 'x2'), numberField(payload, 'y2'),
+        Number(payload.durationMs) || 300
+      )
+      return { ok: true }
+    }
+    case 'android-type': {
+      const text = typeof payload.text === 'string' ? payload.text : ''
+      const target = optionalTarget({ ...payload, text: payload.into })
+      if (target.index !== undefined || target.text || target.resourceId) {
+        const node = android.findUiNode(await android.dumpUi(serial), target)
+        await android.tap(serial, node.center.x, node.center.y)
+        await new Promise((resolve) => setTimeout(resolve, 300))
+      }
+      if (payload.clear) {
+        // Move to the end and delete a generous number of characters.
+        await android.shell(serial, `input keyevent KEYCODE_MOVE_END && input keyevent ${Array(80).fill('KEYCODE_DEL').join(' ')}`)
+      }
+      await android.typeText(serial, text)
+      if (payload.submit) await android.pressKey(serial, 'enter')
+      return { ok: true }
+    }
+    case 'android-key': {
+      const keys = Array.isArray(payload.keys) ? payload.keys.map(String) : []
+      if (keys.length === 0) throw new Error('keys are required.')
+      for (const key of keys) await android.pressKey(serial, key)
+      return { ok: true, keys }
+    }
+    case 'android-app':
+      return { panelId, foreground: await android.currentApp(serial) }
+    case 'android-apps':
+      return { panelId, packages: await android.listPackages(serial, Boolean(payload.system)) }
+    case 'android-launch':
+      await android.launchApp(serial, String(payload.package || ''))
+      return { ok: true, foreground: await android.currentApp(serial).catch(() => null) }
+    case 'android-stop':
+      await android.stopApp(serial, String(payload.package || ''))
+      return { ok: true }
+    case 'android-url':
+      await android.openUrl(serial, String(payload.url || ''))
+      return { ok: true }
+    case 'android-install': {
+      const apk = String(payload.apk || '')
+      const apkPath = path.isAbsolute(apk) ? apk : path.resolve(session.projectPath, apk)
+      const output = await android.installApk(serial, apkPath)
+      return { ok: /Success/i.test(output), output: output.trim() }
+    }
+    case 'android-logcat': {
+      const output = await android.logcat(
+        serial,
+        Number(payload.lines) || 200,
+        typeof payload.priority === 'string' ? payload.priority : undefined
+      )
+      const filter = typeof payload.filter === 'string' ? payload.filter.toLowerCase() : null
+      const lines = output.split(/\r?\n/).filter((line) => !filter || line.toLowerCase().includes(filter))
+      return { panelId, lines }
+    }
+    case 'android-location': {
+      if (payload.lat !== undefined && payload.lng !== undefined) {
+        androidLocation.stopRoute(serial)
+        const point = {
+          lat: numberField(payload, 'lat'),
+          lng: numberField(payload, 'lng'),
+          ...(payload.alt !== undefined ? { alt: numberField(payload, 'alt') } : {})
+        }
+        await androidLocation.setLocation(serial, point)
+        return { ok: true, location: point }
+      }
+      return {
+        panelId,
+        lastFix: androidLocation.getLastFix(serial),
+        route: androidLocation.routeStatus(serial)
+      }
+    }
+    case 'android-route': {
+      const command = String(payload.command || 'start')
+      if (command === 'status') return { panelId, route: androidLocation.routeStatus(serial) }
+      if (command === 'stop') return { panelId, route: androidLocation.stopRoute(serial) }
+      if (command === 'pause') return { panelId, route: androidLocation.pauseRoute(serial) }
+      if (command === 'resume') return { panelId, route: androidLocation.resumeRoute(serial) }
+      if (command === 'speed') return { panelId, route: androidLocation.setRouteSpeed(serial, numberField(payload, 'speedKmh')) }
+      if (command !== 'start') throw new Error(`Unknown route command: ${command}`)
+
+      const speedKmh = payload.speedKmh === undefined ? 40 : numberField(payload, 'speedKmh')
+      let points: androidLocation.LatLng[]
+      let source: androidLocation.RouteStatus['source'] = 'straight'
+      if (typeof payload.file === 'string' && payload.file) {
+        const filePath = path.isAbsolute(payload.file) ? payload.file : path.resolve(session.projectPath, payload.file)
+        const route = androidLocation.readRouteFile(filePath)
+        points = route.points
+        source = route.source
+      } else {
+        const from = androidLocation.parseLatLng(String(payload.from || ''), '--from')
+        const to = androidLocation.parseLatLng(String(payload.to || ''), '--to')
+        const via = Array.isArray(payload.via) ? payload.via.map((value) => androidLocation.parseLatLng(String(value), '--via')) : []
+        points = [from, ...via, to]
+      }
+      if (typeof payload.roads === 'string' && payload.roads) {
+        const profile = payload.roads === 'walking' || payload.roads === 'cycling' ? payload.roads : 'driving'
+        points = await androidLocation.fetchRoadRoute(points, profile)
+        source = 'roads'
+      }
+      return {
+        panelId,
+        route: await androidLocation.startRoute(serial, points, { speedKmh, loop: Boolean(payload.loop), source })
+      }
+    }
+    case 'android-shell': {
+      const command = String(payload.command || '')
+      if (!command.trim()) throw new Error('command is required.')
+      return { panelId, output: await android.shell(serial, command, Math.min(Number(payload.timeoutMs) || 30000, 120000)) }
+    }
+    default:
+      throw new Error(`Unsupported Android action: ${action}`)
+  }
 }
 
 const FORWARDABLE_BROWSER_ACTIONS = new Set<string>([
@@ -1101,6 +1094,33 @@ const handleRuntimeBridgeAction = async (
   payload: Record<string, unknown>,
   context: RuntimeBridgeRequestContext
 ) => {
+  if (action === 'whoami') {
+    const scopedSession = requireScopedContext(context)
+    const nodeId = scopedSession.orchestratorNodeId
+    const panels = listRuntimePanels(scopedSession.projectPath)
+    const self = panels.find((panel) => panel.id === nodeId)
+    const configuration = shellAgentConfigurations.get(nodeId)
+    const connectedPanelIds = getConnectedPanelIds(scopedSession)
+    return {
+      nodeId,
+      name: self?.name ?? null,
+      role: scopedSession.role,
+      provider: configuration?.provider ?? null,
+      projectPath: scopedSession.projectPath,
+      sessionExpiresAt: scopedSession.expiresAt,
+      connected: panels
+        .filter((panel) => connectedPanelIds.has(panel.id))
+        .map((panel) => ({
+          id: panel.id,
+          name: panel.name,
+          type: panel.type,
+          role: panel.metadata?.runtime_role ?? null,
+          provider: panel.metadata?.agent_provider ?? null,
+          running: panel.running
+        }))
+    }
+  }
+
   if (action === 'list-panels') {
     const scopedSession = requireScopedContext(context)
     const projectPath = resolveBridgeProjectPath(
@@ -1108,9 +1128,11 @@ const handleRuntimeBridgeAction = async (
       typeof payload.projectPath === 'string' ? payload.projectPath : null
     )
     const connectedPanelIds = getConnectedPanelIds(scopedSession)
+    const nodeId = scopedSession.orchestratorNodeId
     return {
-      orchestratorNodeId: scopedSession.orchestratorNodeId,
-      panels: listRuntimePanels(projectPath).filter((panel) => connectedPanelIds.has(panel.id))
+      nodeId,
+      panels: listRuntimePanels(projectPath).filter((panel) => connectedPanelIds.has(panel.id)),
+      edges: [...connectedPanelIds].map((toId) => ({ fromId: nodeId, toId }))
     }
   }
 
@@ -1125,7 +1147,7 @@ const handleRuntimeBridgeAction = async (
     const initialCommand = typeof payload.initialCommand === 'string' ? payload.initialCommand : ''
     const name = typeof payload.name === 'string' ? payload.name : undefined
 
-    const shellResult = createShellSession({ id: panelId, cwd: projectPath, initialCommand })
+    const shellResult = createShellSession({ id: panelId, cwd: projectPath, initialCommand, role: 'shell' })
     if (!shellResult.success) {
       throw new Error(shellResult.error || 'Failed to create shell session.')
     }
@@ -1170,16 +1192,49 @@ const handleRuntimeBridgeAction = async (
 
     const input = typeof payload.input === 'string' ? payload.input : ''
     const appendNewline = payload.appendNewline !== false
-    const result = writeToShellSession({
-      id: panelId,
-      command: appendNewline ? `${input}\r` : input
-    })
 
-    if (!result.success) {
-      throw new Error(result.error || 'Failed to write to terminal.')
+    // Agent TUIs (Codex, Claude Code, ...) treat text and Enter arriving in the
+    // same PTY burst as a paste and leave the prompt in the composer. Send the
+    // text first and press Enter separately.
+    if (input) {
+      const result = writeToShellSession({ id: panelId, command: input })
+      if (!result.success) throw new Error(result.error || 'Failed to write to terminal.')
+    }
+    if (appendNewline) {
+      if (input) await new Promise((resolve) => setTimeout(resolve, 400))
+      const result = writeToShellSession({ id: panelId, command: '\r' })
+      if (!result.success) throw new Error(result.error || 'Failed to write to terminal.')
     }
 
     return { success: true }
+  }
+
+  if (action.startsWith('android-')) {
+    return handleAndroidAction(action, payload, context)
+  }
+
+  if (action === 'browser-network') {
+    const panelId = String(payload.panelId || '')
+    requireBrowserPanelAccess(context, panelId)
+    return listNetwork(panelId, {
+      limit: typeof payload.limit === 'number' ? payload.limit : undefined,
+      filter: typeof payload.filter === 'string' ? payload.filter : undefined,
+      failedOnly: Boolean(payload.failed),
+      clear: Boolean(payload.clear)
+    })
+  }
+
+  if (action === 'browser-request') {
+    const panelId = String(payload.panelId || '')
+    requireBrowserPanelAccess(context, panelId)
+    return getRequest(panelId, String(payload.requestId || ''), payload.body !== false)
+  }
+
+  if (action === 'browser-cdp') {
+    const panelId = String(payload.panelId || '')
+    requireBrowserPanelAccess(context, panelId)
+    const params = payload.params && typeof payload.params === 'object' ? payload.params as Record<string, unknown> : {}
+    return { result: await sendCdpCommand(panelId, String(payload.method || ''), params) }
   }
 
   if (action === 'close-panel') {
@@ -1189,6 +1244,10 @@ const handleRuntimeBridgeAction = async (
     const projectPath = session.projectPath
     if (panel?.type === 'shell' || activeShells.has(panelId) || shellSessionProjectPaths.has(panelId)) {
       killShellSession(panelId)
+    }
+    if (panel?.type === 'chromium') detachBrowserPanel(panelId)
+    if (panel?.type === 'android' && typeof panel.metadata?.android_serial === 'string') {
+      androidLocation.stopRoute(panel.metadata.android_serial)
     }
 
     await sendRuntimeCommand('remove-panel', { projectPath, panelId })
@@ -1253,13 +1312,13 @@ const handleRuntimeBridgeAction = async (
       if (payload[key] !== undefined) forwarded[key] = payload[key]
     }
 
+    // The renderer waits for a just-opened or navigating page to become
+    // scriptable (up to ~20s) before running the action.
     const timeoutMs = action === 'browser-wait'
-      ? Math.min(70000, (Number(payload.timeoutMs) || 10000) + 5000)
-      : undefined
+      ? Math.min(90000, (Number(payload.timeoutMs) || 10000) + 25000)
+      : 30000
 
-    return timeoutMs
-      ? sendRuntimeCommand(action, forwarded, timeoutMs)
-      : sendRuntimeCommand(action, forwarded)
+    return sendRuntimeCommand(action, forwarded, timeoutMs)
   }
 
   if (action === 'browser-navigate') {
@@ -1268,7 +1327,7 @@ const handleRuntimeBridgeAction = async (
     const url = String(payload.url || '')
     if (!url) throw new Error('url is required.')
     const { session } = requireBrowserPanelAccess(context, panelId)
-    return sendRuntimeCommand('browser-navigate', { projectPath: session.projectPath, panelId, url })
+    return sendRuntimeCommand('browser-navigate', { projectPath: session.projectPath, panelId, url }, 30000)
   }
 
   if (action === 'browser-screenshot') {
@@ -1279,10 +1338,10 @@ const handleRuntimeBridgeAction = async (
     const result = (await sendRuntimeCommand('browser-screenshot', {
       projectPath: session.projectPath,
       panelId
-    })) as Record<string, unknown>
+    }, 30000)) as Record<string, unknown>
 
     if (result?.ok && typeof result.base64 === 'string') {
-      const screenshotsDir = path.join(session.projectPath, '.terminus', 'screenshots')
+      const screenshotsDir = path.join(resolveProjectStorageDir(session.projectPath), 'screenshots')
       fs.mkdirSync(screenshotsDir, { recursive: true })
       const fileName = `${panelId}-${Date.now()}.png`
       const filePath = path.join(screenshotsDir, fileName)
@@ -1355,7 +1414,7 @@ const handleRuntimeBridgeAction = async (
   if (action === 'mission-create') {
     requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
-    const mission = await missionStore.create(projectPath, payload.input as any, 'orchestrator:mcp')
+    const mission = await missionStore.create(projectPath, payload.input as any, 'orchestrator:cli')
     emitMissionsChanged(projectPath)
     return { mission }
   }
@@ -1366,7 +1425,7 @@ const handleRuntimeBridgeAction = async (
     const missionId = String(payload.missionId || '')
     const expectedRevision = Number(payload.expectedRevision)
     if (!missionId) throw new Error('missionId is required.')
-    const mission = await missionStore.update(projectPath, missionId, expectedRevision, payload.patch as any, 'orchestrator:mcp')
+    const mission = await missionStore.update(projectPath, missionId, expectedRevision, payload.patch as any, 'orchestrator:cli')
     emitMissionsChanged(projectPath)
     return { mission }
   }
@@ -1382,7 +1441,7 @@ const handleRuntimeBridgeAction = async (
       missionId,
       payload.status as any,
       expectedRevision,
-      'orchestrator:mcp'
+      'orchestrator:cli'
     )
     emitMissionsChanged(projectPath)
     handleMissionLifecycleChange(projectPath, mission)
@@ -1400,7 +1459,7 @@ const handleRuntimeBridgeAction = async (
     requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
     const missionId = typeof payload.missionId === 'string' ? payload.missionId : null
-    const mission = await missionStore.setActive(projectPath, missionId, 'orchestrator:mcp')
+    const mission = await missionStore.setActive(projectPath, missionId, 'orchestrator:cli')
     emitMissionsChanged(projectPath)
     handleMissionLifecycleChange(projectPath, mission)
     return { mission }
@@ -1417,7 +1476,7 @@ const handleRuntimeBridgeAction = async (
       missionId,
       expectedRevision,
       payload.input as any,
-      'orchestrator:mcp'
+      'orchestrator:cli'
     )
     emitMissionsChanged(projectPath)
     return { mission }
@@ -1436,7 +1495,7 @@ const handleRuntimeBridgeAction = async (
       taskId,
       expectedRevision,
       payload.patch as any,
-      'orchestrator:mcp'
+      'orchestrator:cli'
     )
     emitMissionsChanged(projectPath)
     return { mission }
@@ -1453,7 +1512,7 @@ const handleRuntimeBridgeAction = async (
       missionId,
       expectedRevision,
       payload.input as any,
-      'orchestrator:mcp'
+      'orchestrator:cli'
     )
     emitMissionsChanged(projectPath)
     return { mission }
@@ -1474,11 +1533,9 @@ const setupRuntimeBridgeServer = async () => {
     const tokenHeader = request.headers['x-terminus-runtime-token']
     const token = Array.isArray(tokenHeader) ? tokenHeader[0] : tokenHeader
     const scopedSession = typeof token === 'string' ? scopedSessionAuthority.authenticate(token) : null
-    const requestContext: RuntimeBridgeRequestContext | null = token === runtimeBridgeToken
-      ? { kind: 'legacy' }
-      : scopedSession
-        ? { kind: 'scoped', session: scopedSession }
-        : null
+    const requestContext: RuntimeBridgeRequestContext | null = scopedSession
+      ? { kind: 'scoped', session: scopedSession }
+      : null
 
     if (!requestContext) {
       writeJson(response, 401, { error: 'Unauthorized' })
@@ -1504,7 +1561,6 @@ const setupRuntimeBridgeServer = async () => {
     runtimeBridgeServer?.listen(0, '127.0.0.1', () => {
       const address = runtimeBridgeServer?.address()
       runtimeBridgePort = address && typeof address === 'object' ? address.port : null
-      refreshRuntimeBridgeStateFiles()
       resolve()
     })
   })
@@ -1771,81 +1827,19 @@ function setupProjectHandlers() {
     return result.filePaths[0]
   })
 
-  // 2. Check if a directory is a terminus project (has .terminus and valid config.json)
-  ipcMain.handle('check-terminus-project', async (_event, projectPath: string) => {
+  // 2. Any existing directory can be opened as a project; Terminus keeps its
+  // per-project state in the app data folder, never inside the project.
+  ipcMain.handle('check-project-directory', async (_event, projectPath: string) => {
     try {
-      const terminusPath = path.join(projectPath, '.terminus')
-      const configPath = path.join(terminusPath, 'config.json')
-
-      if (!fs.existsSync(terminusPath) || !fs.statSync(terminusPath).isDirectory()) {
-        return { exists: false }
+      if (!projectPath || !fs.existsSync(projectPath)) {
+        return { exists: false, error: 'Folder not found.' }
       }
-
-      if (fs.existsSync(configPath)) {
-        const configData = fs.readFileSync(configPath, 'utf-8')
-        try {
-          const config = JSON.parse(configData)
-          return { exists: true, config }
-        } catch (parseErr) {
-          return { exists: true, config: null, error: 'Invalid config.json JSON structure' }
-        }
+      if (!fs.statSync(projectPath).isDirectory()) {
+        return { exists: false, error: 'Path is not a folder.' }
       }
-
-      return { exists: true, config: null, error: 'config.json not found inside .terminus' }
+      return { exists: true }
     } catch (err: any) {
       return { exists: false, error: err.message }
-    }
-  })
-
-  // 3. Create terminus project structure in a directory
-  ipcMain.handle('create-terminus-project', async (_event, { projectPath, name, description }) => {
-    try {
-      const terminusPath = path.join(projectPath, '.terminus')
-      
-      // Ensure .terminus exists
-      if (!fs.existsSync(terminusPath)) {
-        fs.mkdirSync(terminusPath, { recursive: true })
-      }
-
-      // Create config.json
-      const configPath = path.join(terminusPath, 'config.json')
-      const config = {
-        projectName: name,
-        projectDescription: description,
-        theme: "violet",
-        language: "en-US",
-        parallelExecution: true
-      }
-      fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf-8')
-
-      // Create memory.md
-      const memoryPath = path.join(terminusPath, 'memory.md')
-      const memoryContent = `# Project Memory: ${name}\n\nSpace for persistent notes and shared context among autonomous agents.\n`
-      fs.writeFileSync(memoryPath, memoryContent, 'utf-8')
-
-      // Create required subdirectories
-      const subdirs = [
-        'agents',
-        'contracts',
-        'missions',
-        'reports',
-        'workflows',
-        'sessions',
-        'state',
-        'cache'
-      ]
-
-      for (const dir of subdirs) {
-        const dirPath = path.join(terminusPath, dir)
-        if (!fs.existsSync(dirPath)) {
-          fs.mkdirSync(dirPath, { recursive: true })
-        }
-      }
-
-      return { success: true, config }
-    } catch (err: any) {
-      console.error('Failed to create terminus project:', err)
-      return { success: false, error: err.message }
     }
   })
 
@@ -1910,6 +1904,66 @@ function setupProjectHandlers() {
   })
 }
 
+function setupDeviceHandlers() {
+  ipcMain.handle('browser:attach-cdp', (_event, { panelId, webContentsId }) => {
+    if (typeof panelId !== 'string' || typeof webContentsId !== 'number') return { attached: false }
+    return attachBrowserPanel(panelId, webContentsId)
+  })
+
+  ipcMain.handle('browser:detach-cdp', (_event, panelId: string) => {
+    detachBrowserPanel(panelId)
+    return { success: true }
+  })
+
+  ipcMain.handle('android:devices', async () => {
+    try {
+      return { success: true, devices: await android.listDevices() }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error), devices: [] }
+    }
+  })
+
+  ipcMain.handle('android:route-status', (_event, serial: string) => ({
+    route: androidLocation.routeStatus(serial),
+    lastFix: androidLocation.getLastFix(serial)
+  }))
+
+  ipcMain.handle('android:route-stop', (_event, serial: string) => ({ route: androidLocation.stopRoute(serial) }))
+
+  ipcMain.handle('android:screencap', async (_event, serial: string) => {
+    try {
+      const png = await android.screencap(serial)
+      return { success: true, base64: png.toString('base64'), ...android.pngSize(png) }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  ipcMain.handle('android:input', async (_event, input: {
+    serial: string
+    kind: 'tap' | 'swipe' | 'text' | 'key'
+    x?: number
+    y?: number
+    x2?: number
+    y2?: number
+    durationMs?: number
+    text?: string
+    key?: string
+  }) => {
+    try {
+      const { serial } = input
+      if (input.kind === 'tap') await android.tap(serial, Number(input.x), Number(input.y))
+      else if (input.kind === 'swipe') {
+        await android.swipe(serial, Number(input.x), Number(input.y), Number(input.x2), Number(input.y2), input.durationMs || 300)
+      } else if (input.kind === 'text') await android.typeText(serial, String(input.text || ''))
+      else if (input.kind === 'key') await android.pressKey(serial, String(input.key || ''))
+      return { success: true }
+    } catch (error) {
+      return { success: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  })
+}
+
 function setupShellHandlers() {
   ipcMain.handle('create-shell-session', (_event, { id, cwd, initialCommand }) => {
     return createShellSession({ id, cwd, initialCommand })
@@ -1923,7 +1977,8 @@ function setupShellHandlers() {
         projectPath: shellSessionProjectPaths.get(id) || null,
         role: configuration?.role ?? 'shell',
         provider: configuration?.provider ?? 'codex',
-        command: configuration?.command
+        command: configuration?.command,
+        sessionId: configuration?.sessionId ?? null
       }
     })
     return { success: true, sessions }
@@ -1955,7 +2010,6 @@ function setupRuntimeBridgeHandlers() {
     try {
       const session = await runtimeSessionStore.load(projectPath)
       if (session) runtimeSessionsMirror.set(projectPath, session)
-      refreshRuntimeBridgeStateFiles()
       return { success: true, session }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
@@ -1972,23 +2026,11 @@ function setupRuntimeBridgeHandlers() {
       }
     }
 
-    refreshRuntimeBridgeStateFiles()
-
     return { success: true }
   })
 
-  ipcMain.handle('sync-active-project', (_event, projectPath: string | null) => {
-    const previousProjectPath = activeProjectPath
-    activeProjectPath = projectPath
-    refreshRuntimeBridgeStateFiles()
-
-    if (previousProjectPath !== activeProjectPath && mcpServerProcess && readMcpServerConfig().launchMode === 'internal') {
-      stopMcpServer()
-      startMcpServer()
-    }
-
-    return { success: true }
-  })
+  // Kept for renderer compatibility: terminals carry their own project context.
+  ipcMain.handle('sync-active-project', () => ({ success: true }))
 
   ipcMain.on('runtime-command-response', (_event, payload) => {
     const requestId = payload?.requestId
@@ -2052,37 +2094,6 @@ function setupMissionHandlers() {
     emitMissionsChanged(projectPath)
     handleMissionLifecycleChange(projectPath, mission)
     return mission
-  })
-}
-
-function setupMcpServerHandlers() {
-  ipcMain.handle('get-mcp-server-config', () => {
-    return readMcpServerConfig()
-  })
-
-  ipcMain.handle('save-mcp-server-config', (_event, nextConfig: Partial<McpServerConfig>) => {
-    try {
-      const savedConfig = writeMcpServerConfig(nextConfig)
-      emitMcpStatus()
-      return { success: true, config: savedConfig }
-    } catch (err: any) {
-      console.error('Failed to save MCP server config:', err)
-      return { success: false, error: err.message }
-    }
-  })
-
-  ipcMain.handle('get-mcp-server-status', () => {
-    return getMcpServerStatus()
-  })
-
-  ipcMain.handle('start-mcp-server', () => {
-    return startMcpServer()
-  })
-
-  ipcMain.handle('stop-mcp-server', () => {
-    const result = stopMcpServer()
-    emitMcpStatus()
-    return result
   })
 }
 
@@ -2207,7 +2218,6 @@ app.whenReady().then(() => {
 
   setupThemeHandler()
   setupProjectHandlers()
-  setupMcpServerHandlers()
   setupNotificationHandlers()
   setupBehaviorHandlers()
   setupSpeechHandlers()
@@ -2217,9 +2227,15 @@ app.whenReady().then(() => {
       window.webContents.send('speech:model-status', status)
     })
   })
+  try {
+    installHarnessAssets()
+  } catch (error) {
+    console.error('Failed to install the Terminus CLI and skill:', error)
+  }
   setupRuntimeBridgeHandlers()
   setupMissionHandlers()
   setupShellHandlers()
+  setupDeviceHandlers()
   setupRuntimeBridgeServer().then(() => {
     createWindow()
     setupTray()
@@ -2227,11 +2243,6 @@ app.whenReady().then(() => {
     settingsStore.get().then((settings) => {
       minimizeToClose = settings.behavior.minimizeToClose
     })
-
-    const mcpConfig = readMcpServerConfig()
-    if (mcpConfig.autoStart) {
-      startMcpServer()
-    }
   }).catch((error) => {
     console.error('Failed to start runtime bridge server:', error)
     createWindow()
@@ -2245,15 +2256,6 @@ app.on('will-quit', () => {
     console.error('Failed to flush runtime sessions on quit:', error)
   }
 
-  if (mcpServerProcess) {
-    try {
-      mcpServerProcess.kill()
-    } catch (err) {
-      console.error('Failed to kill MCP server on quit:', err)
-    }
-    mcpServerProcess = null
-  }
-
   if (runtimeBridgeServer) {
     try {
       runtimeBridgeServer.close()
@@ -2263,6 +2265,8 @@ app.on('will-quit', () => {
     runtimeBridgeServer = null
     runtimeBridgePort = null
   }
+
+  androidLocation.stopAllRoutes()
 
   // Kill all remaining active shells to prevent zombie processes
   for (const ptyProcess of activeShells.values()) {

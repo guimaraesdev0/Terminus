@@ -31,9 +31,7 @@ import {
   getRecentProjects, 
   saveRecentProject, 
   selectDirectory, 
-  checkTerminusProject, 
-  createTerminusProject,
-  openProjectFolder
+  checkProjectDirectory
 } from './utils/projectService';
 
 export type ScreenState = 'startup' | 'projects' | 'settings' | 'workspace' | 'missions' | 'runtime' | 'agents';
@@ -64,13 +62,13 @@ function App() {
   const [createProjectName, setCreateProjectName] = useState('');
   const [createProjectPath, setCreateProjectPath] = useState('');
   const [createProjectDescription, setCreateProjectDescription] = useState('');
+  const [createProjectError, setCreateProjectError] = useState<string | null>(null);
 
   // State for Reusable Error/Alert Modal Overlay
   const [errorModal, setErrorModal] = useState<{
     title: string;
     message: string;
     path: string;
-    missing: boolean;
     project: Project;
   } | null>(null);
 
@@ -120,10 +118,27 @@ function App() {
       });
     };
 
+    const handleAgentSessionDiscovered = (_event: unknown, data: { id: string; sessionId: string }) => {
+      setRuntimeSessions((prev) => {
+        let didUpdate = false;
+        const nextEntries = Object.entries(prev).map(([projectPath, session]) => {
+          const nextPanels = session.panels.map((panel) => {
+            if (panel.id !== data.id || panel.metadata.agent_session_id === data.sessionId) return panel;
+            didUpdate = true;
+            return { ...panel, metadata: { ...panel.metadata, agent_session_id: data.sessionId } };
+          });
+          return [projectPath, didUpdate ? { ...session, panels: nextPanels } : session] as const;
+        });
+        return didUpdate ? Object.fromEntries(nextEntries) : prev;
+      });
+    };
+
     window.ipcRenderer.on('shell-exit', handleShellExit);
+    window.ipcRenderer.on('agent-session-discovered', handleAgentSessionDiscovered);
 
     return () => {
       window.ipcRenderer.off('shell-exit', handleShellExit);
+      window.ipcRenderer.off('agent-session-discovered', handleAgentSessionDiscovered);
 
       Object.values(runtimeSessionsRef.current).forEach((session) => {
         session.panels.forEach((panel: AgentPanel) => {
@@ -250,10 +265,13 @@ function App() {
       return { panel: createdPanel };
     }
 
-    if (command === 'create-browser-panel') {
+    if (command === 'create-browser-panel' || command === 'create-android-panel') {
       const projectPath = asRequiredString(payload.projectPath, 'projectPath');
       const panelId = asRequiredString(payload.panelId, 'panelId');
+      const isAndroid = command === 'create-android-panel';
       const target = asOptionalString(payload.target) || 'https://www.google.com';
+      const serial = isAndroid ? asRequiredString(payload.serial, 'serial') : null;
+      const model = asOptionalString(payload.model);
       const requestedName = asOptionalString(payload.name);
       const requestedOrchestratorNodeId = asOptionalString(payload.orchestratorNodeId);
 
@@ -264,16 +282,27 @@ function App() {
         const browserCount = current.panels.filter((panel) => panel.type === 'chromium').length;
         const newCount = current.panels.length + 1;
         const autoSize = getBalancedSpans(newCount);
-        const nextPanel: AgentPanel = {
-          id: panelId,
-          name: requestedName || `Browser #${browserCount + 1}`,
-          status: 'on',
-          logs: '',
-          type: 'chromium',
-          metadata: { initial_target: target },
-          colSpan: autoSize.colSpan,
-          rowSpan: autoSize.rowSpan
-        };
+        const nextPanel: AgentPanel = isAndroid
+          ? {
+            id: panelId,
+            name: requestedName || model || serial || 'Android',
+            status: 'on',
+            logs: '',
+            type: 'android',
+            metadata: { android_serial: serial || undefined, android_model: model || undefined },
+            colSpan: 1,
+            rowSpan: 2
+          }
+          : {
+            id: panelId,
+            name: requestedName || `Browser #${browserCount + 1}`,
+            status: 'on',
+            logs: '',
+            type: 'chromium',
+            metadata: { initial_target: target },
+            colSpan: autoSize.colSpan,
+            rowSpan: autoSize.rowSpan
+          };
         createdPanel = nextPanel;
 
         const nextPanels = current.layoutMode === 'auto'
@@ -443,7 +472,12 @@ function App() {
     }
 
     const panelId = asRequiredString(payload.panelId, 'panelId');
-    const webview = getBrowserPanel(panelId);
+    // A panel created a moment ago registers its webview after React renders it.
+    let webview = getBrowserPanel(panelId);
+    for (let waited = 0; !webview && waited < 5000; waited += 250) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      webview = getBrowserPanel(panelId);
+    }
     if (!webview) {
       throw new Error(`Browser panel is not mounted: ${panelId}`);
     }
@@ -564,28 +598,66 @@ function App() {
       nodeLayers: persisted.nodeLayers || {},
       panels: persisted.panels.map((panel) => ({
         ...panel,
-        status: panel.type === 'shell'
-          ? panel.metadata.runtime_role && panel.metadata.runtime_role !== 'shell' ? 'idle' : 'run'
-          : panel.status
+        status: panel.type === 'shell' ? 'run' : panel.status
       }))
     };
 
     setRuntimeSessions((current) => ({ ...current, [projectPath]: session }));
 
+    // Terminals reopen as they were left: plain shells re-run their initial
+    // command, agent terminals relaunch their harness and resume the recorded
+    // conversation (agent_session_id).
     await Promise.all(session.panels
-      .filter((panel) => panel.type === 'shell' && (!panel.metadata.runtime_role || panel.metadata.runtime_role === 'shell'))
+      .filter((panel) => panel.type === 'shell')
       .map(async (panel) => {
-        const shellResult = await window.ipcRenderer.invoke('create-shell-session', {
-          id: panel.id,
-          cwd: projectPath,
-          initialCommand: panel.metadata.initial_command || ''
-        });
+        const role = panel.metadata.runtime_role;
+        const shellResult = role && role !== 'shell'
+          ? await window.ipcRenderer.invoke('configure-shell-agent', {
+            id: panel.id,
+            projectPath,
+            role,
+            provider: panel.metadata.agent_provider || 'codex',
+            command: panel.metadata.agent_command,
+            sessionId: panel.metadata.agent_session_id || null,
+            resume: true
+          })
+          : await window.ipcRenderer.invoke('create-shell-session', {
+            id: panel.id,
+            cwd: projectPath,
+            initialCommand: panel.metadata.initial_command || ''
+          });
         if (!shellResult?.success) {
-          console.error(`Failed to restore shell session ${panel.id}:`, shellResult?.error || 'Unknown error');
+          console.error(`Failed to restore terminal ${panel.id}:`, shellResult?.error || 'Unknown error');
+          patchPanelMetadata(projectPath, panel.id, {}, 'idle');
+          return;
+        }
+        if (shellResult.agentSessionId && shellResult.agentSessionId !== panel.metadata.agent_session_id) {
+          patchPanelMetadata(projectPath, panel.id, { agent_session_id: shellResult.agentSessionId });
         }
       }));
 
     await attachActiveShellSessions(projectPath);
+  };
+
+  const patchPanelMetadata = (
+    projectPath: string,
+    panelId: string,
+    metadata: Partial<AgentPanel['metadata']>,
+    status?: AgentPanel['status']
+  ) => {
+    setRuntimeSessions((prev) => {
+      const current = prev[projectPath];
+      if (!current?.panels.some((panel) => panel.id === panelId)) return prev;
+      return {
+        ...prev,
+        [projectPath]: {
+          ...current,
+          panels: current.panels.map((panel) => panel.id === panelId
+            ? { ...panel, status: status || panel.status, metadata: { ...panel.metadata, ...metadata } }
+            : panel)
+        }
+      };
+    });
   };
 
   interface ActiveShellSessionInfo {
@@ -594,6 +666,7 @@ function App() {
     role: string | null;
     provider: string | null;
     command?: string | null;
+    sessionId?: string | null;
   }
 
   const normalizeProjectPathKey = (value: string) => value.replace(/\\/g, '/').toLowerCase();
@@ -632,7 +705,8 @@ function App() {
             initial_command: '',
             runtime_role: role as AgentRuntimeRole | undefined,
             agent_provider: role ? (session.provider || 'codex') as AgentProvider : undefined,
-            agent_command: role ? (session.command || '') : undefined
+            agent_command: role ? (session.command || '') : undefined,
+            agent_session_id: role ? (session.sessionId || undefined) : undefined
           },
           colSpan: 3,
           rowSpan: 1
@@ -666,44 +740,10 @@ function App() {
     });
   };
 
-  // Open a project directly with absolute .terminus folder validation
-  const handleOpenProject = async (proj: Project) => {
-    const check = await checkTerminusProject(proj.pt);
-    if (!check.exists) {
-      setErrorModal({
-        title: 'Project Folder Not Found or Missing Configuration',
-        message: `The required '.terminus' configuration folder was not found at the specified path. Would you like to scaffold a new '.terminus' environment here, or select a different folder?`,
-        path: proj.pt,
-        missing: true,
-        project: proj
-      });
-      return;
-    }
-
-    if (check.error) {
-      setErrorModal({
-        title: 'Corrupted Terminus Configuration',
-        message: `The '.terminus' configuration folder exists but is corrupted or invalid:\n${check.error}\n\nWould you like to open the folder to fix it manually, or scaffold a new one from scratch?`,
-        path: proj.pt,
-        missing: false,
-        project: proj
-      });
-      return;
-    }
-
-    const name = check.config?.projectName || proj.nm;
-    const desc = check.config?.projectDescription || proj.ds;
-    const updatedProj: Project = {
-      ...proj,
-      nm: name,
-      ds: desc,
-      st: 'ACTIVE',
-      lastRun: 'just now'
-    };
-
+  const enterProject = async (proj: Project) => {
+    const updatedProj: Project = { ...proj, st: 'ACTIVE', lastRun: 'just now' };
     await saveRecentProject(updatedProj);
-    
-    // Update local history
+
     const data = await getRecentProjects();
     setRecentProject(data.recent);
     setProjectHistory(data.history || []);
@@ -712,128 +752,77 @@ function App() {
     handleNavigate('workspace', updatedProj);
   };
 
-  // Select a local directory and determine whether to open it or configure a new Terminus project
+  // Any existing folder can be opened; no project-local configuration is required.
+  const handleOpenProject = async (proj: Project) => {
+    const check = await checkProjectDirectory(proj.pt);
+    if (!check.exists) {
+      setErrorModal({
+        title: 'Project Folder Not Found',
+        message: `The project folder could not be opened${check.error ? `: ${check.error}` : '.'}\n\nIt may have been moved or deleted. Select its new location to continue.`,
+        path: proj.pt,
+        project: proj
+      });
+      return;
+    }
+
+    await enterProject(proj);
+  };
+
   const handleSelectAndOpenDirectory = async () => {
     const folderPath = await selectDirectory();
     if (!folderPath) return;
 
-    const check = await checkTerminusProject(folderPath);
+    const normalize = (value: string) => value.replace(/[\\/]+$/, '').toLowerCase();
+    const known = projectHistory.find((item) => normalize(item.pt) === normalize(folderPath));
     const folderName = folderPath.split(/[\\/]/).pop() || 'project';
-    const mockProj: Project = {
+
+    await enterProject(known || {
       id: String(Date.now()),
       nm: folderName,
       ds: 'No description',
       pt: folderPath,
       st: 'ACTIVE'
-    };
-
-    if (check.exists) {
-      if (check.error) {
-        setErrorModal({
-          title: 'Corrupted Terminus Configuration',
-          message: `The '.terminus' configuration folder exists in this directory but is corrupted or invalid:\n${check.error}\n\nWould you like to open the folder to fix it manually, or scaffold a new one from scratch?`,
-          path: folderPath,
-          missing: false,
-          project: mockProj
-        });
-        return;
-      }
-
-      // The folder is a valid Terminus project! Load data and enter the workspace
-      const name = check.config?.projectName || folderName;
-      const desc = check.config?.projectDescription || 'No description';
-      const proj: Project = {
-        ...mockProj,
-        nm: name,
-        ds: desc,
-        lastRun: 'just now'
-      };
-
-      await saveRecentProject(proj);
-
-      const data = await getRecentProjects();
-      setRecentProject(data.recent);
-      setProjectHistory(data.history || []);
-
-      await hydrateRuntimeSession(proj.pt);
-      handleNavigate('workspace', proj);
-    } else {
-      // Folder has no .terminus! Trigger warning modal to scaffold
-      setErrorModal({
-        title: 'Project Folder Not Found or Missing Configuration',
-        message: `The required '.terminus' configuration folder was not found at the specified path. Would you like to scaffold a new '.terminus' environment here, or select a different folder?`,
-        path: folderPath,
-        missing: true,
-        project: mockProj
-      });
-    }
+    });
   };
 
-  // Physically create the .terminus folder structure and open the project
+  const handleRelocateProject = async (proj: Project) => {
+    const folderPath = await selectDirectory();
+    if (!folderPath) return;
+    setErrorModal(null);
+    await enterProject({ ...proj, pt: folderPath });
+  };
+
   const handleCreateProjectConfirm = async () => {
     if (!createProjectPath.trim() || !createProjectName.trim()) return;
 
-    // Intelligent fallback: if healthy .terminus already exists, open it directly
-    const check = await checkTerminusProject(createProjectPath);
-    if (check.exists && !check.error) {
-      const folderName = createProjectPath.split(/[\\/]/).pop() || 'project';
-      const name = check.config?.projectName || createProjectName || folderName;
-      const desc = check.config?.projectDescription || createProjectDescription || 'No description';
-      const proj: Project = {
-        id: String(Date.now()),
-        nm: name,
-        ds: desc,
-        pt: createProjectPath,
-        st: 'ACTIVE',
-        lastRun: 'just now'
-      };
-
-      await saveRecentProject(proj);
-      const data = await getRecentProjects();
-      setRecentProject(data.recent);
-      setProjectHistory(data.history || []);
-
-      setCreateModalOpen(false);
-      setCreateProjectName('');
-      setCreateProjectPath('');
-      setCreateProjectDescription('');
-
-      await hydrateRuntimeSession(proj.pt);
-      handleNavigate('workspace', proj);
+    const check = await checkProjectDirectory(createProjectPath);
+    if (!check.exists) {
+      setCreateProjectError(check.error || 'Folder not found.');
       return;
     }
 
-    const res = await createTerminusProject(createProjectPath, createProjectName, createProjectDescription);
-    if (res.success) {
-      const proj: Project = {
-        id: String(Date.now()),
-        nm: createProjectName,
-        ds: createProjectDescription,
-        pt: createProjectPath,
-        st: 'ACTIVE',
-        lastRun: 'just now'
-      };
+    const proj: Project = {
+      id: String(Date.now()),
+      nm: createProjectName.trim(),
+      ds: createProjectDescription.trim() || 'No description',
+      pt: createProjectPath,
+      st: 'ACTIVE'
+    };
 
-      await saveRecentProject(proj);
+    setCreateModalOpen(false);
+    setCreateProjectName('');
+    setCreateProjectPath('');
+    setCreateProjectDescription('');
+    setCreateProjectError(null);
 
-      const data = await getRecentProjects();
-      setRecentProject(data.recent);
-      setProjectHistory(data.history || []);
-
-      setCreateModalOpen(false);
-      setCreateProjectName('');
-      setCreateProjectPath('');
-      setCreateProjectDescription('');
-
-      await hydrateRuntimeSession(proj.pt);
-      handleNavigate('workspace', proj);
-    }
+    await enterProject(proj);
   };
 
   const handleBrowseCreatePath = async () => {
     const folderPath = await selectDirectory();
     if (!folderPath) return;
     setCreateProjectPath(folderPath);
+    setCreateProjectError(null);
     if (!createProjectName.trim()) {
       const folderName = folderPath.split(/[\\/]/).pop() || '';
       setCreateProjectName(folderName);
@@ -844,6 +833,7 @@ function App() {
     setCreateProjectName('');
     setCreateProjectPath('');
     setCreateProjectDescription('');
+    setCreateProjectError(null);
     setCreateModalOpen(true);
   };
 
@@ -928,7 +918,7 @@ function App() {
             
             <div className="p-6 flex flex-col gap-5">
               <div className="text-[11px] text-fg-dim leading-relaxed">
-                Configure a new Terminus workspace. All orchestrated autonomous agents will read these metadata specifications during execution.
+                Open any folder as a Terminus workspace. Nothing is written into the folder: Terminus keeps missions and canvas state in its own app data.
               </div>
 
               {/* Project Name Input */}
@@ -956,7 +946,7 @@ function App() {
                   <input
                     type="text"
                     value={createProjectPath}
-                    onChange={(e) => setCreateProjectPath(e.target.value)}
+                    onChange={(e) => { setCreateProjectPath(e.target.value); setCreateProjectError(null); }}
                     placeholder="Select absolute path to workspace..."
                     className="flex-1 h-[32px] border border-line bg-panel/20 px-3 text-fg normal-case tracking-normal text-[12px] focus:outline-none focus:border-accent focus:bg-accent/5 focus:shadow-[0_0_8px_rgba(167,139,250,0.15)] transition-all duration-200 placeholder:text-fg-dim font-mono text-ellipsis overflow-hidden"
                   />
@@ -967,6 +957,9 @@ function App() {
                     Browse...
                   </button>
                 </div>
+                {createProjectError && (
+                  <span className="text-err normal-case tracking-normal text-[10px]">{createProjectError}</span>
+                )}
               </label>
 
               {/* Project Description Input */}
@@ -1044,29 +1037,12 @@ function App() {
                   CANCEL
                 </button>
                 
-                {errorModal.missing ? (
-                  <button 
-                    onClick={() => {
-                      setErrorModal(null);
-                      setCreateProjectName(errorModal.project.nm || errorModal.path.split(/[\\/]/).pop() || 'new-project');
-                      setCreateProjectDescription('');
-                      setCreateProjectPath(errorModal.path);
-                      setCreateModalOpen(true);
-                    }}
-                    className="h-[28px] px-3 bg-accent/10 border border-accent/20 text-accent hover:bg-accent/20 hover:border-accent/30 flex items-center gap-2 cursor-pointer"
-                  >
-                    SCAFFOLD ENVIRONMENT
-                  </button>
-                ) : (
-                  <button 
-                    onClick={async () => {
-                      await openProjectFolder(errorModal.path);
-                    }}
-                    className="h-[28px] px-3 bg-accent/10 border border-accent/20 text-accent hover:bg-accent/20 hover:border-accent/30 flex items-center gap-2 cursor-pointer"
-                  >
-                    OPEN FOLDER LOCATION
-                  </button>
-                )}
+                <button
+                  onClick={() => handleRelocateProject(errorModal.project)}
+                  className="h-[28px] px-3 bg-accent/10 border border-accent/20 text-accent hover:bg-accent/20 hover:border-accent/30 flex items-center gap-2 cursor-pointer"
+                >
+                  SELECT FOLDER
+                </button>
               </div>
             </div>
           </div>

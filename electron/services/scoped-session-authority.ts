@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 
-export type ScopedSessionRole = 'orchestrator' | 'worker';
+// `shell` terminals get the same node-scoped access as workers, so a harness
+// started by hand in a plain terminal can still use the `terminus` CLI.
+export type ScopedSessionRole = 'orchestrator' | 'worker' | 'shell';
 
 export interface ScopedRuntimeSession {
   token: string;
@@ -39,6 +41,11 @@ export class ScopedSessionAuthority {
       return null;
     }
     return session;
+  }
+
+  getByNode(orchestratorNodeId: string): ScopedRuntimeSession | null {
+    const token = this.tokenByNodeId.get(orchestratorNodeId);
+    return token ? this.authenticate(token) : null;
   }
 
   revokeNode(orchestratorNodeId: string): void {

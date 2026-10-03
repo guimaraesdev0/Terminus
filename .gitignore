@@ -5,6 +5,7 @@ node_modules/
 dist/
 dist-electron/
 dist-mcp/
+dist-cli/
 dist-ssr/
 release/
 out/
@@ -22,7 +23,7 @@ playwright-report/
 .eslintcache
 *.tsbuildinfo
 
-# Terminus project-local runtime state
+# Legacy Terminus project-local state (now kept in the app data folder)
 .terminus/
 
 # Environment files and local overrides
@@ -73,3 +74,6 @@ $RECYCLE.BIN/
 # Electron crash reports and generated artifacts
 *.dmp
 crashpad/
+
+# Video projects (dev only)
+videos/

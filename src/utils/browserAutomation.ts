@@ -200,8 +200,8 @@ const PAGE_HELPER = `
     }
 
     if (op.op === 'evaluate') {
-      var fn = new Function('return (' + op.expression + ')')
-      var value = fn.call(window)
+      if (op.error) return { ok: false, error: op.error }
+      var value = op.value
       if (value && value.nodeType === 1) value = describe(value)
       if (value && value.nodeType === 9) value = { title: value.title, url: value.location.href }
       if (value && typeof value === 'object') {
@@ -221,12 +221,7 @@ const PAGE_HELPER = `
       var matched = false
       if (op.selector) matched = !!doc.querySelector(op.selector)
       if (op.url && location.href.indexOf(String(op.url)) !== -1) matched = true
-      if (op.expression) {
-        try {
-          var probe = new Function('return !!(' + op.expression + ')')
-          if (probe.call(window)) matched = true
-        } catch (e) {}
-      }
+      if (op.expression && op.probe) matched = true
       return { ok: true, matched: matched }
     }
 
@@ -237,14 +232,57 @@ const PAGE_HELPER = `
 })
 `;
 
-const runPage = async (webview: BrowserWebview, op: Record<string, unknown>): Promise<BrowserActionResult> => {
-  try {
-    const result = await webview.executeJavaScript(`${PAGE_HELPER}(${JSON.stringify(op)})`);
-    return (result ?? { ok: false, error: 'No result from page' }) as BrowserActionResult;
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+// executeJavaScript is rejected while the webview is not attached / before
+// dom-ready, and while a navigation replaces the page (e.g. right after a
+// panel is opened or a link is clicked). Those are retried until the page is
+// ready; script errors are returned immediately. A freshly mounted <webview>
+// does not even expose its methods until it is attached ("is not a function").
+const TRANSIENT_ERROR = /dom-ready|attached to the DOM|Script failed to execute|destroyed|navigat|context|is not a function/i;
+const READY_TIMEOUT_MS = 15000;
+
+const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+const withPageReady = async <T>(action: () => Promise<T>): Promise<T> => {
+  const startedAt = Date.now();
+  for (;;) {
+    try {
+      return await action();
+    } catch (error) {
+      if (!TRANSIENT_ERROR.test(errorMessage(error)) || Date.now() - startedAt > READY_TIMEOUT_MS) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
   }
 };
+
+const runScript = async (webview: BrowserWebview, code: string): Promise<BrowserActionResult> => {
+  try {
+    const result = await withPageReady(() => webview.executeJavaScript(code));
+    return (result ?? { ok: false, error: 'No result from page' }) as BrowserActionResult;
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+};
+
+const runPage = (webview: BrowserWebview, op: Record<string, unknown>) =>
+  runScript(webview, `${PAGE_HELPER}(${JSON.stringify(op)})`);
+
+// Evaluates a user expression inline (awaiting promises) and hands the value to
+// the page helper for serialization.
+const runPageWithExpression = (
+  webview: BrowserWebview,
+  op: Record<string, unknown>,
+  expression: string,
+  field: 'value' | 'probe'
+) => runScript(webview, `(async function () {
+  var op = ${JSON.stringify(op)};
+  try {
+    var value = await (${expression}\n);
+    op.${field} = ${field === 'probe' ? '!!value' : 'value'};
+  } catch (err) {
+    ${field === 'probe' ? 'op.probe = false' : "op.error = String((err && err.message) || err)"};
+  }
+  return (${PAGE_HELPER})(op);
+})()`);
 
 export const browserSnapshot = (webview: BrowserWebview, options: SnapshotOptions = {}) =>
   runPage(webview, { op: 'snapshot', maxText: options.maxText, maxElements: options.maxElements });
@@ -268,7 +306,7 @@ export const browserFocus = (webview: BrowserWebview, target: ElementTarget = {}
   runPage(webview, { op: 'focus', selector: target.selector, index: target.index });
 
 export const browserEvaluate = (webview: BrowserWebview, expression: string) =>
-  runPage(webview, { op: 'evaluate', expression });
+  runPageWithExpression(webview, { op: 'evaluate' }, expression, 'value');
 
 export const browserWaitFor = async (webview: BrowserWebview, options: WaitOptions): Promise<BrowserActionResult> => {
   const timeoutMs = options.timeoutMs ?? 10000;
@@ -276,13 +314,16 @@ export const browserWaitFor = async (webview: BrowserWebview, options: WaitOptio
   const startedAt = Date.now();
 
   while (Date.now() - startedAt < timeoutMs) {
-    const probe = await runPage(webview, {
+    const op = {
       op: 'waitFor',
       selector: options.selector,
       index: options.index,
       url: options.url,
       expression: options.expression
-    });
+    };
+    const probe = options.expression
+      ? await runPageWithExpression(webview, op, options.expression, 'probe')
+      : await runPage(webview, op);
     if (probe.ok && probe.matched) {
       return { ok: true, matched: true, waitedMs: Date.now() - startedAt };
     }
@@ -294,7 +335,7 @@ export const browserWaitFor = async (webview: BrowserWebview, options: WaitOptio
 
 export const browserScreenshot = async (webview: BrowserWebview): Promise<BrowserActionResult> => {
   try {
-    const image = await webview.capturePage();
+    const image = await withPageReady(() => webview.capturePage());
     const dataUrl = image.toDataURL();
     const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : '';
     return { ok: true, base64, mime: 'image/png' };

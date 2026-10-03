@@ -28,6 +28,12 @@ import {
 export type CanvasItemType = RuntimeCanvasItem['type'];
 type AddNodeType = 'agent' | 'terminal' | 'browser' | CanvasItemType;
 
+interface AndroidDeviceInfo {
+  serial: string;
+  state: string;
+  model: string | null;
+}
+
 export type { RuntimeCanvasItem, RuntimeConnection };
 
 interface ConnectionDraft {
@@ -76,6 +82,7 @@ const TEXT_COLOR_OPTIONS = ['var(--theme-fg)', 'var(--theme-accent)', '#f97316',
 const AGENT_PROVIDER_OPTIONS: Array<{ value: AgentProvider; label: string; command: string }> = [
   { value: 'codex', label: 'Codex', command: 'codex' },
   { value: 'claude', label: 'Claude Code', command: 'claude' },
+  { value: 'gemini', label: 'Gemini CLI', command: 'gemini' },
   { value: 'opencode', label: 'OpenCode', command: 'opencode' },
   { value: 'kimi', label: 'Kimi Code', command: 'kimi' },
   { value: 'custom', label: 'Custom', command: '' }
@@ -170,6 +177,13 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
   const panelsRef = useRef<AgentPanel[]>(session.panels);
   const canvasViewportRef = useRef<HTMLDivElement>(null);
+  const [androidPicker, setAndroidPicker] = useState<{
+    canvasX: number;
+    canvasY: number;
+    devices: AndroidDeviceInfo[];
+    loading: boolean;
+    error: string | null;
+  } | null>(null);
   const panDragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
   const draftMotionRef = useRef<{
     x: number;
@@ -436,14 +450,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     setAgentConfigError(null);
   };
 
-  const ORCHESTRATOR_PROVIDERS: AgentProvider[] = ['codex', 'opencode'];
-
   const changeAgentRole = (role: AgentRuntimeRole) => {
     setAgentConfigRole(role);
-    if (role === 'orchestrator' && !ORCHESTRATOR_PROVIDERS.includes(agentConfigProvider)) {
-      setAgentConfigProvider('codex');
-      setAgentConfigCommand('codex');
-    }
     setAgentConfigError(null);
   };
 
@@ -451,10 +459,6 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     if (!agentConfigPanel) return;
     if (agentConfigRole !== 'shell' && !agentConfigCommand.trim()) {
       setAgentConfigError('Agent command is required.');
-      return;
-    }
-    if (agentConfigRole === 'orchestrator' && !ORCHESTRATOR_PROVIDERS.includes(agentConfigProvider)) {
-      setAgentConfigError('Orchestrator MCP injection is currently available for Codex and OpenCode.');
       return;
     }
 
@@ -481,7 +485,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
               ...panel.metadata,
               runtime_role: agentConfigRole,
               agent_provider: agentConfigRole === 'shell' ? undefined : agentConfigProvider,
-              agent_command: agentConfigRole === 'shell' ? undefined : agentConfigCommand.trim()
+              agent_command: agentConfigRole === 'shell' ? undefined : agentConfigCommand.trim(),
+              agent_session_id: result.agentSessionId || undefined
             }
           }
           : panel)
@@ -690,6 +695,12 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
     if (panel?.type === 'shell') {
       window.ipcRenderer.invoke('kill-shell-session', panelId);
+    }
+    if (panel?.type === 'chromium') {
+      window.ipcRenderer.invoke('browser:detach-cdp', panelId);
+    }
+    if (panel?.type === 'android' && panel.metadata.android_serial) {
+      window.ipcRenderer.invoke('android:route-stop', panel.metadata.android_serial);
     }
 
     patchSession((current) => ({
@@ -1180,16 +1191,116 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     setAddNodeMenu(null);
   };
 
+  const loadAndroidDevices = async () => {
+    setAndroidPicker((current) => current && { ...current, loading: true, error: null });
+    const result = await window.ipcRenderer.invoke('android:devices');
+    setAndroidPicker((current) => current && {
+      ...current,
+      loading: false,
+      devices: Array.isArray(result?.devices) ? result.devices : [],
+      error: result?.success ? null : (result?.error || 'Failed to list adb devices.')
+    });
+  };
+
+  const openAndroidPicker = () => {
+    if (!addNodeMenu) return;
+    setAndroidPicker({ canvasX: addNodeMenu.canvasX, canvasY: addNodeMenu.canvasY, devices: [], loading: true, error: null });
+    setAddNodeMenu(null);
+    void loadAndroidDevices();
+  };
+
+  // Android nodes mirror one adb device; the serial identifies it for the CLI.
+  const addAndroidPanel = (device: AndroidDeviceInfo, position: { x: number; y: number }) => {
+    const existing = panelsRef.current.find((panel) => panel.type === 'android' && panel.metadata.android_serial === device.serial);
+    if (existing) {
+      patchSession((current) => ({ ...current, selectedPanelId: existing.id }));
+      setAndroidPicker(null);
+      return;
+    }
+
+    const panelId = `android-${Math.random().toString(36).substring(2, 8)}`;
+    patchSession((current) => {
+      const newPanel: AgentPanel = {
+        id: panelId,
+        name: device.model || device.serial,
+        status: 'on',
+        logs: '',
+        type: 'android',
+        metadata: { android_serial: device.serial, android_model: device.model || undefined },
+        colSpan: 1,
+        rowSpan: 2
+      };
+      return {
+        ...current,
+        panels: [...current.panels, newPanel],
+        layoutMode: 'manual',
+        selectedPanelId: newPanel.id,
+        layout: [
+          ...current.layout.filter((item) => current.panels.some((panel) => panel.id === item.i)),
+          { i: newPanel.id, x: position.x, y: position.y, w: 1, h: 2, minW: 1, minH: 1 }
+        ],
+        nodeLayers: { ...(current.nodeLayers || {}), [newPanel.id]: getTopLayer(current) + 1 }
+      };
+    });
+    setAndroidPicker(null);
+  };
+
   const stopPan = () => {
     panDragRef.current = null;
     setSelectionRect(null);
   };
 
-  const handleCanvasWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!e.ctrlKey) return;
-    e.preventDefault();
-    setZoom((current) => clamp(current - e.deltaY * 0.001, 0.35, 1.75));
-  };
+  // Persist the page a browser panel is on, so it reopens there after a restart.
+  const handleBrowserNavigate = useCallback((panelId: string, url: string) => {
+    if (!/^(https?|file):/i.test(url)) return;
+    patchSession((current) => {
+      const target = current.panels.find((panel) => panel.id === panelId);
+      if (!target || target.metadata.initial_target === url) return current;
+      return {
+        ...current,
+        panels: current.panels.map((panel) => panel.id === panelId
+          ? { ...panel, metadata: { ...panel.metadata, initial_target: url } }
+          : panel)
+      };
+    });
+  }, [patchSession]);
+
+  const zoomViewRef = useRef({ zoom, pan });
+  zoomViewRef.current = { zoom, pan };
+
+  // Ctrl + wheel zooms around the cursor: the canvas point under the mouse
+  // stays fixed, so the pan is adjusted together with the scale. The listener
+  // is native and non-passive because React registers wheel handlers as
+  // passive, which makes preventDefault a no-op.
+  useEffect(() => {
+    const viewport = canvasViewportRef.current;
+    if (!viewport) return;
+
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+
+      const { zoom: currentZoom, pan: currentPan } = zoomViewRef.current;
+      const nextZoom = clamp(currentZoom * Math.exp(-event.deltaY * 0.001), 0.35, 1.75);
+      if (nextZoom === currentZoom) return;
+
+      const rect = viewport.getBoundingClientRect();
+      const pointerX = event.clientX - rect.left;
+      const pointerY = event.clientY - rect.top;
+      const ratio = nextZoom / currentZoom;
+      const nextPan = {
+        x: pointerX - (pointerX - currentPan.x) * ratio,
+        y: pointerY - (pointerY - currentPan.y) * ratio
+      };
+
+      zoomViewRef.current = { zoom: nextZoom, pan: nextPan };
+      setZoom(nextZoom);
+      setPan(nextPan);
+    };
+
+    viewport.addEventListener('wheel', handleWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', handleWheel);
+  }, []);
 
   const panelFrameById = new Map(panelFrames.map(({ panel, frame }) => [panel.id, frame]));
 
@@ -1364,7 +1475,6 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={stopPan}
         onPointerLeave={stopPan}
-        onWheel={handleCanvasWheel}
         onContextMenu={handleCanvasContextMenu}
       >
         <div
@@ -1584,6 +1694,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                 onManualResize={handleManualResize}
                 onSelectPanel={handleSelectPanel}
                 onContextMenu={(e) => handleContextMenu(e, panel.id)}
+                onBrowserNavigate={handleBrowserNavigate}
               />
             </div>
           ))}
@@ -1665,20 +1776,16 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
               <>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-[9px] tracking-[0.16em] uppercase text-fg-dim">Provider</label>
-                  {agentConfigRole === 'orchestrator' && (
-                    <span className="text-[8px] text-accent border border-accent/30 px-1.5 py-0.5 font-mono uppercase">MCP enabled</span>
-                  )}
+                  <span className="text-[8px] text-accent border border-accent/30 px-1.5 py-0.5 font-mono uppercase">terminus cli</span>
                 </div>
                 <select
                   value={agentConfigProvider}
                   onChange={(event) => changeAgentProvider(event.target.value as AgentProvider)}
                   className="w-full bg-panel/40 border border-line-2 px-2.5 py-2 text-[12px] text-fg outline-none focus:border-accent mb-4"
                 >
-                  {AGENT_PROVIDER_OPTIONS
-                    .filter((provider) => agentConfigRole !== 'orchestrator' || ORCHESTRATOR_PROVIDERS.includes(provider.value))
-                    .map((provider) => (
-                      <option key={provider.value} value={provider.value}>{provider.label}</option>
-                    ))}
+                  {AGENT_PROVIDER_OPTIONS.map((provider) => (
+                    <option key={provider.value} value={provider.value}>{provider.label}</option>
+                  ))}
                 </select>
 
                 <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Command</label>
@@ -1814,6 +1921,54 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
         </div>
       )}
 
+      {androidPicker && (
+        <div className="fixed inset-0 bg-bg/85 backdrop-blur-sm z-[100] flex items-center justify-center text-fg font-mono" onClick={() => setAndroidPicker(null)}>
+          <div className="w-[440px] bg-panel border border-line shadow-2xl flex flex-col" onClick={(event) => event.stopPropagation()}>
+            <div className="h-[36px] border-b border-line flex items-center px-4 justify-between">
+              <div className="flex gap-3 text-[10px] tracking-[0.15em] uppercase">
+                <span className="text-accent">// android</span>
+                <span className="text-fg-mid">adb devices</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <button onClick={() => void loadAndroidDevices()} className="text-fg-dim hover:text-fg text-[11px] cursor-pointer" title="Refresh">↻</button>
+                <button onClick={() => setAndroidPicker(null)} className="text-fg-dim hover:text-fg text-[14px] cursor-pointer">×</button>
+              </div>
+            </div>
+            <div className="p-3 flex flex-col gap-1.5 max-h-[360px] overflow-y-auto">
+              {androidPicker.loading && <div className="text-[10px] text-fg-dim px-1 py-2">listing devices…</div>}
+              {!androidPicker.loading && androidPicker.error && (
+                <div className="border-l-2 border-err pl-2 text-[10px] text-err normal-case">{androidPicker.error}</div>
+              )}
+              {!androidPicker.loading && !androidPicker.error && androidPicker.devices.length === 0 && (
+                <div className="text-[10px] text-fg-dim px-1 py-2 leading-relaxed">
+                  No devices found. Start an emulator or connect a phone with USB debugging enabled, then refresh.
+                </div>
+              )}
+              {androidPicker.devices.map((device) => {
+                const ready = device.state === 'device';
+                return (
+                  <button
+                    key={device.serial}
+                    disabled={!ready}
+                    onClick={() => addAndroidPanel(device, { x: androidPicker.canvasX, y: androidPicker.canvasY })}
+                    className={`w-full text-left border px-3 py-2 flex items-center gap-3 transition-colors ${ready
+                      ? 'border-line-2 hover:border-accent hover:bg-accent/5 cursor-pointer'
+                      : 'border-line opacity-50 cursor-not-allowed'}`}
+                  >
+                    <span className={`inline-block w-1.5 h-1.5 rounded-full ${ready ? 'bg-ok' : 'bg-warn'}`} />
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-[11px] text-fg truncate">{device.model || device.serial}</span>
+                      <span className="block text-[9px] text-fg-dim truncate">{device.serial}</span>
+                    </span>
+                    <span className="text-[9px] uppercase tracking-[0.1em] text-fg-dim">{device.state}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {addNodeMenu && (
         <>
           <div
@@ -1839,6 +1994,12 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
               className="w-full text-left px-3.5 py-2 hover:bg-accent-ghost/20 hover:text-accent text-[9.5px] font-mono tracking-wide transition-colors uppercase border-none bg-transparent cursor-pointer flex items-center gap-2"
             >
               @ New Browser
+            </button>
+            <button
+              onClick={openAndroidPicker}
+              className="w-full text-left px-3.5 py-2 hover:bg-accent-ghost/20 hover:text-accent text-[9.5px] font-mono tracking-wide transition-colors uppercase border-none bg-transparent cursor-pointer flex items-center gap-2"
+            >
+              ▣ New Android
             </button>
             <button
               onClick={() => addNodeFromContextMenu('text')}

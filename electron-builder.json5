@@ -9,13 +9,23 @@
   },
   "files": [
     "dist",
-    "dist-electron"
+    "dist-electron",
+    "dist-cli",
+    "skill"
   ],
+  // Update feed. CI overrides the url per channel (-c.publish.url=<R2>/canary or /stable);
+  // it is baked into the app, so canary builds only see canary updates and main builds only stable ones.
+  "publish": {
+    "provider": "generic",
+    "url": "https://updates.terminus.invalid/local"
+  },
   "mac": {
     "target": [
-      "dmg"
+      // zip is what electron-updater downloads on macOS; dmg is for first installs.
+      { "target": "dmg", "arch": ["arm64", "x64"] },
+      { "target": "zip", "arch": ["arm64", "x64"] }
     ],
-    "artifactName": "${productName}-Mac-${version}-Installer.${ext}"
+    "artifactName": "Terminus-Agent-Mac-${version}-${arch}.${ext}"
   },
   "win": {
     "target": [
@@ -26,7 +36,7 @@
         ]
       }
     ],
-    "artifactName": "${productName}-Windows-${version}-Setup.${ext}"
+    "artifactName": "Terminus-Agent-Windows-${version}-Setup.${ext}"
   },
   "nsis": {
     "oneClick": false,
@@ -38,6 +48,6 @@
     "target": [
       "AppImage"
     ],
-    "artifactName": "${productName}-Linux-${version}.${ext}"
+    "artifactName": "Terminus-Agent-Linux-${version}-${arch}.${ext}"
   }
 }
