@@ -74,3 +74,6 @@ $RECYCLE.BIN/
 # Electron crash reports and generated artifacts
 *.dmp
 crashpad/
+
+# Video projects (dev only)
+videos/
