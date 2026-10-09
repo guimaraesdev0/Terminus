@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, session } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, session, protocol } from 'electron'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -10,18 +10,26 @@ import { MissionStore } from './services/mission-store'
 import { RuntimeSessionStore } from './services/runtime-session-store'
 import { ScopedSessionAuthority, type ScopedRuntimeSession, type ScopedSessionRole } from './services/scoped-session-authority'
 import { resolveProjectStorageDir } from './services/project-storage'
-import { claudeTranscriptExists, discoverAgentSession, type DiscoverableProvider } from './services/agent-sessions'
+import { discoverAgentSession, type DiscoverableProvider } from './services/agent-sessions'
 import { attachBrowserPanel, detachBrowserPanel, getRequest, listNetwork, sendCdpCommand } from './services/browser-network'
 import * as android from './services/android-service'
 import * as androidLocation from './services/android-location'
 import { SettingsStore } from './services/settings-store'
 import { NotificationService } from './services/notifications'
+import { AgentProfileStore } from './services/agent-profile-store'
+import { buildAgentLaunch } from './services/agent-launch'
+import { AGENT_PROVIDER_OPTIONS, AgentProviderSchema, type AgentProvider } from '../src/domain/runtime'
+import { AgentProfileSnapshotSchema, type AgentProfileSnapshot } from '../src/domain/agentProfiles'
 import { whisperService } from './services/whisper-service'
+import { OnboardingTerminal } from './services/onboarding-terminal'
+import { configureBrowser, registerBrowserContents } from './services/browser-settings'
+import { BROWSER_START_URL, parseBrowserSettings, getBrowserDimensions } from '../src/domain/browser'
 import { createTerminusTrayIcon } from './services/tray-icon'
 import type { AppSettingsPatch } from '../src/domain/settings'
 import type { Mission } from '../src/domain/missions'
 const require = createRequire(import.meta.url)
 const pty = require('node-pty')
+protocol.registerSchemesAsPrivileged([{ scheme: 'terminus', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
 
 const activeShells = new Map<string, any>()
 const shellBuffers = new Map<string, string>()
@@ -102,6 +110,8 @@ const installHarnessAssets = () => {
 
   if (fs.existsSync(skillSource)) {
     fs.copyFileSync(skillSource, getHarnessSkillPath())
+    const references = path.join(path.dirname(skillSource), 'references')
+    if (fs.existsSync(references)) fs.cpSync(references, path.join(path.dirname(getHarnessSkillPath()), 'references'), { recursive: true })
   } else {
     console.error(`Terminus skill not found at ${skillSource}.`)
   }
@@ -156,9 +166,14 @@ const buildShellEnvironment = (extra: Record<string, string>) => {
   environment[pathKey] = [getHarnessBinDir(), environment[pathKey]].filter(Boolean).join(path.delimiter)
   return { ...environment, ...extra }
 }
+const onboardingTerminal = new OnboardingTerminal(pty.spawn, () => buildShellEnvironment({}), (channel, payload) => win?.webContents.send(channel, payload))
+let pendingOnboardingTerminalId: string | null = null
+const stopOnboardingTerminal = (id?: string) => {
+  if (!id || pendingOnboardingTerminalId === id) pendingOnboardingTerminalId = null
+  onboardingTerminal.stop(id)
+}
 
 type AgentRuntimeRole = 'shell' | 'worker' | 'orchestrator'
-type AgentProvider = 'codex' | 'claude' | 'gemini' | 'opencode' | 'kimi' | 'custom'
 
 type ShellAgentConfiguration = {
   id: string
@@ -166,6 +181,8 @@ type ShellAgentConfiguration = {
   role: AgentRuntimeRole
   provider: AgentProvider
   command?: string
+  profileId?: string
+  profileSnapshot?: AgentProfileSnapshot
   // Harness conversation id; set by Terminus (Claude) or discovered after launch.
   sessionId?: string | null
   // true when restoring a terminal: continue `sessionId` instead of starting fresh
@@ -173,26 +190,8 @@ type ShellAgentConfiguration = {
 }
 
 const AGENT_RUNTIME_ROLES: AgentRuntimeRole[] = ['shell', 'worker', 'orchestrator']
-const AGENT_PROVIDERS: AgentProvider[] = ['codex', 'claude', 'gemini', 'opencode', 'kimi', 'custom']
-
-const encodePowerShellNativeArgument = (value: string) => value
-  .replace(/"/g, '\\"')
-  .replace(/'/g, "''")
-
-// Terminals run PowerShell on Windows and a POSIX shell elsewhere.
-const quoteShellArgument = (value: string) => process.platform === 'win32'
-  ? `'${encodePowerShellNativeArgument(value)}'`
-  : `'${value.replace(/'/g, `'\\''`)}'`
-
-const codexConfigOverride = (key: string, value: unknown) => `-c ${quoteShellArgument(`${key}=${JSON.stringify(value)}`)}`
-
-// Windows PowerShell 5.1 does not quote native arguments that contain both
-// double quotes and spaces, so a TOML string like key="a b" is split at every
-// space. Codex parses -c values as TOML and falls back to a raw string when
-// parsing fails, so free text is passed unquoted (and without double quotes).
-const codexConfigTextOverride = (key: string, text: string) => (
-  `-c ${quoteShellArgument(`${key}=${text.replace(/"/g, '')}`)}`
-)
+const AGENT_PROVIDERS = AgentProviderSchema.options
+const agentProfileStore = new AgentProfileStore()
 
 const buildMissionDispatchPrompt = (mission: Mission) => [
   `Terminus mission ${mission.id} is active and RUNNING. Start it now.`,
@@ -202,125 +201,6 @@ const buildMissionDispatchPrompt = (mission: Mission) => [
   'Execute the objective now; do not wait for another user prompt.',
   'Update task status with evidence, submit a final mission report, and transition the mission only when every acceptance criterion is satisfied.'
 ].join(' ')
-
-const buildAgentHint = (role: 'worker' | 'orchestrator', nodeId: string) => [
-  `You are running inside a Terminus canvas terminal as the ${role} node ${nodeId}.`,
-  `Control other canvas nodes (agent terminals, browser panels${role === 'orchestrator' ? ', missions' : ''})`,
-  'only through the terminus CLI, run from your shell tool.',
-  'Before your first canvas action run terminus skill to read the full guide, then terminus whoami.'
-].join(' ')
-
-type AgentLaunch = {
-  command: string
-  environment: Record<string, string>
-  // true when the mission dispatch prompt is already part of the command line
-  embedsMissionPrompt: boolean
-  // conversation id known at launch time (Claude, or any resumed session)
-  sessionId: string | null
-  resumed: boolean
-}
-
-// Inserts a subcommand right after the executable of a user-editable command,
-// e.g. `codex --yolo` -> `codex resume <id> --yolo`.
-const withSubcommand = (baseCommand: string, subcommand: string[]) => {
-  const match = baseCommand.trim().match(/^("[^"]*"|'[^']*'|\S+)(.*)$/)
-  if (!match) return [baseCommand, ...subcommand].join(' ')
-  return [match[1], ...subcommand].join(' ') + match[2]
-}
-
-// Builds the harness command line. Each provider receives the Terminus skill in
-// its own native, session-only way; nothing is written to the user's global or
-// project configuration. With `resumeSessionId` the harness reopens that
-// conversation instead of starting a new one.
-const buildAgentLaunch = (
-  provider: AgentProvider,
-  baseCommand: string,
-  role: 'worker' | 'orchestrator',
-  nodeId: string,
-  projectPath: string,
-  mission: Mission | null,
-  resumeSessionId: string | null
-): AgentLaunch => {
-  const hint = buildAgentHint(role, nodeId)
-  const missionPrompt = mission && !resumeSessionId ? buildMissionDispatchPrompt(mission) : null
-
-  switch (provider) {
-    case 'codex': {
-      const command = resumeSessionId
-        ? withSubcommand(baseCommand, ['resume', quoteShellArgument(resumeSessionId)])
-        : baseCommand
-      return {
-        command: [
-          command,
-          // The CLI talks to the local runtime bridge over 127.0.0.1.
-          codexConfigOverride('sandbox_workspace_write.network_access', true),
-          codexConfigTextOverride('developer_instructions', hint),
-          ...(missionPrompt ? [quoteShellArgument(missionPrompt)] : [])
-        ].join(' '),
-        environment: {},
-        embedsMissionPrompt: Boolean(missionPrompt),
-        sessionId: resumeSessionId,
-        resumed: Boolean(resumeSessionId)
-      }
-    }
-    case 'claude': {
-      // Claude accepts a caller-chosen id, so the session is known up front.
-      // A session without any message has no transcript and cannot be resumed;
-      // it is started fresh under the same id.
-      const resumed = Boolean(resumeSessionId && claudeTranscriptExists(projectPath, resumeSessionId))
-      const sessionId = resumeSessionId || randomUUID()
-      return {
-        // The prompt goes first: --allowedTools is variadic and would swallow it.
-        command: [
-          baseCommand,
-          ...(missionPrompt ? [quoteShellArgument(missionPrompt)] : []),
-          resumed ? '--resume' : '--session-id', quoteShellArgument(sessionId),
-          '--allowedTools', quoteShellArgument('Bash(terminus:*)'),
-          '--plugin-dir', quoteShellArgument(getHarnessDir()),
-          '--append-system-prompt', quoteShellArgument(hint)
-        ].join(' '),
-        environment: {},
-        embedsMissionPrompt: Boolean(missionPrompt),
-        sessionId,
-        resumed
-      }
-    }
-    case 'gemini':
-      return {
-        command: resumeSessionId
-          // The resumed conversation already contains the Terminus bootstrap.
-          ? [baseCommand, '--resume', quoteShellArgument(resumeSessionId)].join(' ')
-          : [
-            baseCommand,
-            '--prompt-interactive',
-            quoteShellArgument(missionPrompt ? `${hint} ${missionPrompt}` : `${hint} Do that now, then wait for instructions.`)
-          ].join(' '),
-        environment: {},
-        embedsMissionPrompt: Boolean(missionPrompt),
-        sessionId: resumeSessionId,
-        resumed: Boolean(resumeSessionId)
-      }
-    case 'opencode':
-      // OpenCode merges OPENCODE_CONFIG_CONTENT over the user's config for this
-      // process only; `instructions` loads the skill as a rules file.
-      return {
-        command: resumeSessionId
-          ? [baseCommand, '--session', quoteShellArgument(resumeSessionId)].join(' ')
-          : baseCommand,
-        environment: {
-          OPENCODE_CONFIG_CONTENT: JSON.stringify({ instructions: [getHarnessSkillPath()] })
-        },
-        embedsMissionPrompt: false,
-        sessionId: resumeSessionId,
-        resumed: Boolean(resumeSessionId)
-      }
-    default:
-      // Kimi and custom commands get the CLI on PATH and the TERMINUS_*
-      // environment; the mission prompt tells them to read `terminus skill`.
-      // They have no resumable session, so they always start fresh.
-      return { command: baseCommand, environment: {}, embedsMissionPrompt: false, sessionId: null, resumed: false }
-  }
-}
 
 const DISCOVERABLE_PROVIDERS = new Set<AgentProvider>(['codex', 'opencode', 'gemini'])
 const agentSessionWatchers = new Map<string, NodeJS.Timeout>()
@@ -569,27 +449,19 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
   if (!AGENT_RUNTIME_ROLES.includes(role)) return { success: false, error: `Unsupported agent role: ${role}` }
   if (!AGENT_PROVIDERS.includes(provider)) return { success: false, error: `Unsupported agent provider: ${provider}` }
 
-  killShellSession(id)
-  win?.webContents.send('shell-reset', { id })
-
   if (role === 'shell') {
+    killShellSession(id)
+    win?.webContents.send('shell-reset', { id })
     const result = createShellSession({ id, cwd: projectPath })
     if (result.success) shellAgentConfigurations.set(id, configuration)
     return result
   }
 
-  const defaultCommands: Record<AgentProvider, string> = {
-    codex: 'codex',
-    claude: 'claude',
-    gemini: 'gemini',
-    opencode: 'opencode',
-    kimi: 'kimi',
-    custom: ''
-  }
-  const baseCommand = configuration.command?.trim() || defaultCommands[provider]
+  const baseCommand = configuration.command?.trim() || AGENT_PROVIDER_OPTIONS.find((option) => option.value === provider)?.command || ''
   if (!baseCommand) return { success: false, error: 'Agent command is required.' }
   if (!getRuntimeBridgeUrl()) return { success: false, error: 'Runtime bridge is not available.' }
 
+  let replaced = false
   try {
     const resumeSessionId = configuration.resume && configuration.sessionId ? configuration.sessionId : null
     const activeMission = role === 'orchestrator' ? await missionStore.getActive(projectPath) : null
@@ -597,7 +469,16 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
       !activeMission.orchestratorNodeId || activeMission.orchestratorNodeId === id
     ) ? activeMission : null
 
-    const launch = buildAgentLaunch(provider, baseCommand, role, id, projectPath, launchMission, resumeSessionId)
+    const profile = configuration.profileSnapshot
+      ? AgentProfileSnapshotSchema.parse(configuration.profileSnapshot)
+      : configuration.profileId ? AgentProfileSnapshotSchema.parse(await agentProfileStore.get(configuration.profileId)) : undefined
+    if (configuration.profileId && profile?.id !== configuration.profileId) throw new Error('Agent profile does not match the saved snapshot.')
+    const launch = await buildAgentLaunch({ provider, baseCommand, role, nodeId: id, projectPath,
+      harnessDir: getHarnessDir(), skillPath: getHarnessSkillPath(), profile,
+      missionPrompt: launchMission ? buildMissionDispatchPrompt(launchMission) : null, resumeSessionId })
+    replaced = true
+    killShellSession(id)
+    win?.webContents.send('shell-reset', { id })
     const result = createShellSession({
       id,
       cwd: projectPath,
@@ -607,7 +488,7 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
     })
     if (!result.success) return result
 
-    shellAgentConfigurations.set(id, { ...configuration, sessionId: launch.sessionId, resume: false })
+    shellAgentConfigurations.set(id, { ...configuration, profileId: profile?.id, profileSnapshot: profile, sessionId: launch.sessionId, resume: false })
     if (!launch.sessionId) watchAgentSession(id, provider, projectPath)
 
     if (activeMission?.status === 'running') {
@@ -628,12 +509,14 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
     return {
       ...result,
       launchCommand: launch.command,
+      agentProfile: profile,
+      instructionsPath: launch.instructionPath,
       agentSessionId: launch.sessionId,
       resumed: launch.resumed,
       expiresAt: session?.expiresAt
     }
   } catch (error) {
-    killShellSession(id)
+    if (replaced) killShellSession(id)
     return { success: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
@@ -1136,6 +1019,11 @@ const handleRuntimeBridgeAction = async (
     }
   }
 
+  if (action === 'agent-profile-list' || action === 'agent-profile-get') {
+    requireScopedContext(context)
+    return action === 'agent-profile-list' ? agentProfileStore.list() : agentProfileStore.get(String(payload.profileId || ''))
+  }
+
   if (action === 'create-terminal') {
     const scopedSession = requireScopedContext(context)
     const projectPath = resolveBridgeProjectPath(
@@ -1146,11 +1034,18 @@ const handleRuntimeBridgeAction = async (
     const panelId = `shell-${Math.random().toString(36).slice(2, 8)}`
     const initialCommand = typeof payload.initialCommand === 'string' ? payload.initialCommand : ''
     const name = typeof payload.name === 'string' ? payload.name : undefined
-
-    const shellResult = createShellSession({ id: panelId, cwd: projectPath, initialCommand, role: 'shell' })
+    const role = payload.role === undefined ? 'shell' : payload.role as AgentRuntimeRole
+    if (!AGENT_RUNTIME_ROLES.includes(role)) throw new Error('Unsupported terminal role.')
+    if (role === 'orchestrator' && scopedSession.role !== 'orchestrator') throw new RuntimeBridgeAuthorizationError('Only orchestrators can create another orchestrator.')
+    const provider = (payload.provider || 'codex') as AgentProvider
+    const profileId = typeof payload.profileId === 'string' ? payload.profileId : undefined
+    if (role === 'shell' && profileId) throw new Error('Choose worker or orchestrator to use an agent profile.')
+    const shellResult = role === 'shell' ? createShellSession({ id: panelId, cwd: projectPath, initialCommand, role })
+      : await configureShellAgent({ id: panelId, projectPath, role, provider, command: initialCommand || undefined, profileId })
     if (!shellResult.success) {
       throw new Error(shellResult.error || 'Failed to create shell session.')
     }
+    const launchedProfile = 'agentProfile' in shellResult ? shellResult.agentProfile as AgentProfileSnapshot | undefined : undefined
 
     try {
       const result = await sendRuntimeCommand('create-terminal-panel', {
@@ -1158,6 +1053,13 @@ const handleRuntimeBridgeAction = async (
         panelId,
         initialCommand,
         name,
+        metadata: role === 'shell' ? { initial_command: initialCommand } : {
+          runtime_role: role, agent_provider: provider,
+          agent_command: initialCommand || AGENT_PROVIDER_OPTIONS.find((option) => option.value === provider)?.command,
+          agent_session_id: 'agentSessionId' in shellResult ? shellResult.agentSessionId ?? undefined : undefined,
+          agent_profile_id: launchedProfile?.id,
+          agent_profile_snapshot: launchedProfile
+        },
         orchestratorNodeId: scopedSession.orchestratorNodeId
       })
       return {
@@ -1264,14 +1166,16 @@ const handleRuntimeBridgeAction = async (
     const panelId = `chromium-${Math.random().toString(36).slice(2, 8)}`
     const target = typeof payload.target === 'string' && payload.target.trim()
       ? payload.target
-      : 'https://www.google.com'
+      : BROWSER_START_URL
     const name = typeof payload.name === 'string' ? payload.name : undefined
+    const browserSettings = await configureBrowser(panelId, payload.settings, path.join(process.env.VITE_PUBLIC!, 'browser-start.html'))
 
     const result = await sendRuntimeCommand('create-browser-panel', {
       projectPath,
       panelId,
       target,
       name,
+      browserSettings,
       orchestratorNodeId: scopedSession.orchestratorNodeId
     })
 
@@ -1299,6 +1203,17 @@ const handleRuntimeBridgeAction = async (
     })
 
     return { success: true }
+  }
+
+  if (action === 'browser-get-config' || action === 'browser-configure') {
+    const panelId = String(payload.panelId || '')
+    const { session: scopedSession, panel } = requireBrowserPanelAccess(context, panelId)
+    const current = parseBrowserSettings(panel.metadata.browser_settings)
+    if (action === 'browser-get-config') return { panelId, provider: 'chromium', settings: { ...current, ...getBrowserDimensions(panel) } }
+    const settings = parseBrowserSettings({ ...current, ...(payload.settings as object) })
+    await configureBrowser(panelId, settings, path.join(process.env.VITE_PUBLIC!, 'browser-start.html'))
+    await sendRuntimeCommand('update-browser-panel', { projectPath: scopedSession.projectPath, panelId, browserSettings: settings })
+    return { success: true, panelId, provider: 'chromium', settings }
   }
 
   if (FORWARDABLE_BROWSER_ACTIONS.has(action)) {
@@ -1568,8 +1483,8 @@ const setupRuntimeBridgeServer = async () => {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1600,
-    height: 900,
+    width: 1900,
+    height: 1000,
     minWidth: 1600,
     minHeight: 900,
     frame: false,
@@ -1589,7 +1504,12 @@ function createWindow() {
   })
 
   win.on('closed', () => {
+    stopOnboardingTerminal()
     win = null
+  })
+  win.webContents.on('render-process-gone', () => stopOnboardingTerminal())
+  win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) stopOnboardingTerminal()
   })
 
   // Window control IPCs
@@ -1905,8 +1825,14 @@ function setupProjectHandlers() {
 }
 
 function setupDeviceHandlers() {
+  ipcMain.handle('browser:prepare', async (event, { panelId, settings }) => {
+    if (event.sender !== win?.webContents) throw new Error('Browser configuration is only available to the app.');
+    return configureBrowser(panelId, settings, path.join(process.env.VITE_PUBLIC!, 'browser-start.html'))
+  })
   ipcMain.handle('browser:attach-cdp', (_event, { panelId, webContentsId }) => {
     if (typeof panelId !== 'string' || typeof webContentsId !== 'number') return { attached: false }
+    if (_event.sender !== win?.webContents) throw new Error('Browser attachment is only available to the app.');
+    registerBrowserContents(panelId, webContentsId, _event.sender)
     return attachBrowserPanel(panelId, webContentsId)
   })
 
@@ -1965,6 +1891,37 @@ function setupDeviceHandlers() {
 }
 
 function setupShellHandlers() {
+  const requireProfileRenderer = (event: Electron.IpcMainInvokeEvent) => {
+    if (event.sender !== win?.webContents) throw new Error('Agent profiles are only available to the app.')
+  }
+  ipcMain.handle('agents:list', (event) => { requireProfileRenderer(event); return agentProfileStore.list() })
+  ipcMain.handle('agents:save', (event, { input, id, revision }) => { requireProfileRenderer(event); return agentProfileStore.save(input, id, revision) })
+  ipcMain.handle('agents:delete', (event, { id, revision }) => { requireProfileRenderer(event); return agentProfileStore.remove(id, revision) })
+  const requireOnboardingRenderer = (event: Electron.IpcMainInvokeEvent) => {
+    if (event.sender !== win?.webContents) throw new Error('The onboarding terminal is only available to the app.')
+  }
+  ipcMain.handle('onboarding:terminal-start', async (event, { id, cols, rows }) => {
+    requireOnboardingRenderer(event)
+    pendingOnboardingTerminalId = id
+    const settings = await settingsStore.get()
+    requireOnboardingRenderer(event)
+    if (pendingOnboardingTerminalId !== id) throw new Error('The preview terminal request was canceled.')
+    pendingOnboardingTerminalId = null
+    if (settings.onboarding.status !== 'pending') throw new Error('Onboarding has already finished.')
+    return onboardingTerminal.start(id, cols, rows)
+  })
+  ipcMain.handle('onboarding:terminal-write', (event, { id, data }) => {
+    requireOnboardingRenderer(event)
+    onboardingTerminal.write(id, data)
+  })
+  ipcMain.handle('onboarding:terminal-resize', (event, { id, cols, rows }) => {
+    requireOnboardingRenderer(event)
+    onboardingTerminal.resize(id, cols, rows)
+  })
+  ipcMain.handle('onboarding:terminal-stop', (event, id: string) => {
+    requireOnboardingRenderer(event)
+    stopOnboardingTerminal(id)
+  })
   ipcMain.handle('create-shell-session', (_event, { id, cwd, initialCommand }) => {
     return createShellSession({ id, cwd, initialCommand })
   })
@@ -1978,7 +1935,9 @@ function setupShellHandlers() {
         role: configuration?.role ?? 'shell',
         provider: configuration?.provider ?? 'codex',
         command: configuration?.command,
-        sessionId: configuration?.sessionId ?? null
+        sessionId: configuration?.sessionId ?? null,
+        profileId: configuration?.profileId,
+        profileSnapshot: configuration?.profileSnapshot
       }
     })
     return { success: true, sessions }
@@ -2124,6 +2083,22 @@ function setupNotificationHandlers() {
 }
 
 function setupBehaviorHandlers() {
+  ipcMain.handle('onboarding:get', async (event) => {
+    if (event.sender !== win?.webContents) throw new Error('Onboarding is only available to the app.')
+    let settings = await settingsStore.get()
+    if (!settings.onboarding.firstSeenAt) {
+      settings = await settingsStore.update({ onboarding: { ...settings.onboarding, firstSeenAt: new Date().toISOString() } })
+    }
+    return { state: settings.onboarding, version: app.getVersion(), channel: app.getVersion().includes('canary') ? 'canary' : app.isPackaged ? 'stable' : 'development' }
+  })
+  ipcMain.handle('onboarding:finish', async (event, status: unknown) => {
+    if (event.sender !== win?.webContents) throw new Error('Onboarding is only available to the app.')
+    if (status !== 'completed' && status !== 'skipped') throw new Error('Invalid onboarding status.')
+    const current = await settingsStore.get()
+    const settings = await settingsStore.update({ onboarding: { ...current.onboarding, status, firstSeenAt: current.onboarding.firstSeenAt || new Date().toISOString(), finishedAt: new Date().toISOString() } })
+    stopOnboardingTerminal()
+    return settings.onboarding
+  })
   ipcMain.handle('behavior:get-config', async () => {
     return settingsStore.get()
   })
@@ -2250,6 +2225,7 @@ app.whenReady().then(() => {
 })
 
 app.on('will-quit', () => {
+  stopOnboardingTerminal()
   try {
     runtimeSessionStore.flushAllSync()
   } catch (error) {

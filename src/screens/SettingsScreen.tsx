@@ -2,6 +2,7 @@
 import { Titlebar } from '../components/layout/Titlebar';
 import { Topbar } from '../components/layout/Topbar';
 import { DefaultTheme, WhiteTheme, loadTheme, saveTheme, applyTheme, Theme, hexToRgba } from '../theme/Default';
+import { THEME_ACCENT_COLORS, MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE } from '../theme/preferences';
 import { Project } from '../utils/projectService';
 import {
   getNotificationSettings,
@@ -55,7 +56,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   totalPanelsCount = 0,
   onCloseProject
 }) => {
-  const swatches = ['#e5e5e5', '#7dd3fc', '#fcd34d', '#6ee7b7', '#a78bfa'];
+  const swatches = THEME_ACCENT_COLORS;
   const themePresets: Record<ThemePresetName, Theme> = {
     OLED: DefaultTheme,
     White: WhiteTheme
@@ -497,8 +498,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <div className="flex items-center gap-2">
                 <input
                   type="number"
-                  min="8"
-                  max="48"
+                  min={MIN_TERMINAL_FONT_SIZE}
+                  max={MAX_TERMINAL_FONT_SIZE}
                   value={termFontSize}
                   onChange={(e) => handleTerminalSettingChange('fontSize', parseInt(e.target.value, 10) || 12)}
                   className="w-[60px] bg-panel border border-line-2 text-fg text-[11px] p-1 text-center outline-none focus:border-accent font-mono"

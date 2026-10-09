@@ -9,6 +9,7 @@ import {
   DEFAULT_SPEECH_SETTINGS,
   NotificationSettingsSchema,
   SpeechSettingsSchema,
+  OnboardingSettingsSchema,
   type AppBehavior,
   type AppSettings,
   type AppSettingsPatch,
@@ -30,6 +31,7 @@ export class SettingsStoreError extends Error {
 }
 
 export class SettingsStore {
+  private pendingUpdate: Promise<void> = Promise.resolve();
   async get(): Promise<AppSettings> {
     const filePath = this.resolveFile();
     try {
@@ -43,6 +45,12 @@ export class SettingsStore {
   }
 
   async update(patch: AppSettingsPatch): Promise<AppSettings> {
+    const operation = this.pendingUpdate.then(() => this.updateNow(patch));
+    this.pendingUpdate = operation.then(() => undefined, () => undefined);
+    return operation;
+  }
+
+  private async updateNow(patch: AppSettingsPatch): Promise<AppSettings> {
     const current = await this.get();
     const next: AppSettings = {
       ...current,
@@ -103,9 +111,11 @@ export class SettingsStore {
     const notifications = NotificationSettingsSchema.partial().safeParse(record.notifications ?? {});
     const behavior = AppBehaviorSchema.partial().safeParse(record.behavior ?? {});
     const speech = SpeechSettingsSchema.partial().safeParse(record.speech ?? {});
+    const onboarding = OnboardingSettingsSchema.safeParse(record.onboarding);
 
     return AppSettingsSchema.parse({
       schemaVersion: 1,
+      onboarding: onboarding.success ? onboarding.data : DEFAULT_APP_SETTINGS.onboarding,
       notifications: {
         ...DEFAULT_APP_SETTINGS.notifications,
         ...(notifications.success ? notifications.data : {})

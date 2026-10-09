@@ -5,6 +5,9 @@ import { Project } from '../utils/projectService';
 import { speechController } from '../utils/speechService';
 import { getSpeechSettings } from '../utils/speechSettingsService';
 import { CenterAlert } from '../components/ui/CenterAlert';
+import { TextToolbar } from '../components/workspace/TextToolbar';
+import { BrowserSettingsPanel } from '../components/workspace/BrowserSettingsPanel';
+import { BROWSER_START_URL, DEFAULT_BROWSER_SETTINGS, type BrowserSettings } from '../domain/browser';
 import type { ScreenState } from '../App';
 import {
   TerminalPanel,
@@ -13,6 +16,9 @@ import {
   type AgentRuntimeRole
 } from '../components/workspace/TerminalPanel';
 import { Agent } from '../mock/agents';
+import type { AgentProfile } from '../domain/agentProfiles';
+import { AGENT_PROVIDER_OPTIONS } from '../domain/runtime';
+import { Select } from '../components/ui/Select';
 import type {
   RuntimeCanvasItem,
   RuntimeConnection,
@@ -59,6 +65,7 @@ interface WorkspaceScreenProps {
   project: Project;
   onNavigate: (screen: ScreenState, project?: Project) => void;
   agents: Agent[];
+  agentProfiles: AgentProfile[];
   session: ProjectRuntimeSession;
   totalPanelsCount?: number;
   onSessionChange: (projectPath: string, updater: (session: ProjectRuntimeSession) => ProjectRuntimeSession) => void;
@@ -72,22 +79,8 @@ const PANEL_NODE_HEIGHT = 360;
 const PANEL_COLUMN_WIDTH = PANEL_NODE_WIDTH / 3;
 const CANVAS_NOTE_WIDTH = 320;
 const CANVAS_NOTE_HEIGHT = 150;
-const TEXT_FONT_OPTIONS = [
-  { label: 'Hand', value: 'Virgil, "Comic Sans MS", "Segoe Print", cursive' },
-  { label: 'Sans', value: 'Inter, "Segoe UI", Arial, sans-serif' },
-  { label: 'Mono', value: '"JetBrains Mono", "Fira Code", Consolas, monospace' },
-  { label: 'Serif', value: 'Georgia, "Times New Roman", serif' }
-];
-const TEXT_COLOR_OPTIONS = ['var(--theme-fg)', 'var(--theme-accent)', '#f97316', '#22c55e', '#f43f5e', '#ffffff'];
-const AGENT_PROVIDER_OPTIONS: Array<{ value: AgentProvider; label: string; command: string }> = [
-  { value: 'codex', label: 'Codex', command: 'codex' },
-  { value: 'claude', label: 'Claude Code', command: 'claude' },
-  { value: 'gemini', label: 'Gemini CLI', command: 'gemini' },
-  { value: 'opencode', label: 'OpenCode', command: 'opencode' },
-  { value: 'kimi', label: 'Kimi Code', command: 'kimi' },
-  { value: 'custom', label: 'Custom', command: '' }
-];
-
+const TEXT_RESIZE_DIRECTIONS = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'] as const;
+type TextResizeDirection = typeof TEXT_RESIZE_DIRECTIONS[number];
 const MOCK_LOGS: Record<string, string> = {
   'claude.backend.eng': [
     '[04:20:01] $ git checkout -b mis-014/retry-policy',
@@ -132,10 +125,6 @@ const getTextDisplayHeight = (item: RuntimeCanvasItem) => {
   const fontSize = item.fontSize || 28;
   const autoHeight = Math.ceil(getTextLineCount(item.text) * fontSize * 1.16) + 10;
 
-  if (getTextLineCount(item.text) === 1 && item.h <= 104) {
-    return autoHeight;
-  }
-
   return Math.max(item.h, autoHeight);
 };
 
@@ -153,6 +142,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   project,
   onNavigate,
   agents,
+  agentProfiles,
   session,
   totalPanelsCount = 0,
   onSessionChange,
@@ -165,18 +155,29 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const [selectionRect, setSelectionRect] = useState<SelectionRect | null>(null);
   const [selectedPanelIds, setSelectedPanelIds] = useState<string[]>([]);
   const [selectedCanvasItemIds, setSelectedCanvasItemIds] = useState<string[]>([]);
-  const [textConfigItemId, setTextConfigItemId] = useState<string | null>(null);
+  const [editingTextItemId, setEditingTextItemId] = useState<string | null>(null);
+  const [viewportSize, setViewportSize] = useState({ width: 0, height: 0 });
   const [addNodeMenu, setAddNodeMenu] = useState<{ x: number; y: number; canvasX: number; canvasY: number } | null>(null);
   const [agentConfigPanelId, setAgentConfigPanelId] = useState<string | null>(null);
+  const [browserConfigPanelId, setBrowserConfigPanelId] = useState<string | null>(null);
   const [agentConfigRole, setAgentConfigRole] = useState<AgentRuntimeRole>('shell');
   const [agentConfigProvider, setAgentConfigProvider] = useState<AgentProvider>('codex');
   const [agentConfigCommand, setAgentConfigCommand] = useState('codex');
   const [agentConfigName, setAgentConfigName] = useState('');
+  const [agentConfigProfileId, setAgentConfigProfileId] = useState('');
   const [agentConfigBusy, setAgentConfigBusy] = useState(false);
   const [agentConfigError, setAgentConfigError] = useState<string | null>(null);
 
   const panelsRef = useRef<AgentPanel[]>(session.panels);
   const canvasViewportRef = useRef<HTMLDivElement>(null);
+  const textResizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const viewport = canvasViewportRef.current;
+    if (!viewport) return;
+    const observer = new ResizeObserver(() => setViewportSize({ width: viewport.clientWidth, height: viewport.clientHeight }));
+    observer.observe(viewport);
+    return () => { observer.disconnect(); textResizeCleanupRef.current?.(); };
+  }, []);
   const [androidPicker, setAndroidPicker] = useState<{
     canvasX: number;
     canvasY: number;
@@ -325,12 +326,39 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const canvasItems = session.canvasItems || [];
   const connections = session.connections || [];
   const nodeLayers = session.nodeLayers || {};
-  const textConfigItem = canvasItems.find((item) => item.id === textConfigItemId && item.type === 'text');
   const selectedNodeCount = selectedPanelIds.length + selectedCanvasItemIds.length;
+  const selectedTextItem = selectedNodeCount === 1
+    ? canvasItems.find((item) => item.id === selectedCanvasItemIds[0] && item.type === 'text')
+    : undefined;
+  const textToolbarPosition = selectedTextItem ? {
+    left: clamp(pan.x + selectedTextItem.x * zoom, 8, Math.max(8, viewportSize.width - 352)),
+    top: clamp(
+      pan.y + selectedTextItem.y * zoom >= 94
+        ? pan.y + selectedTextItem.y * zoom - 86
+        : pan.y + (selectedTextItem.y + getTextDisplayHeight(selectedTextItem)) * zoom + 12,
+      8, Math.max(8, viewportSize.height - 86)
+    )
+  } : null;
   const agentConfigPanel = session.panels.find((panel) => panel.id === agentConfigPanelId && panel.type === 'shell');
   const contextMenuPanel = contextMenu?.kind === 'panel'
     ? session.panels.find((panel) => panel.id === contextMenu.nodeId)
     : undefined;
+  const browserConfigPanel = session.panels.find((panel) => panel.id === browserConfigPanelId && panel.type === 'chromium');
+  const openBrowserConfiguration = (panelId: string) => {
+    selectSinglePanel(panelId);
+    bringNodeToFront(panelId, 'panel');
+    setBrowserConfigPanelId(panelId); setContextMenu(null);
+  };
+  const handleBrowserContextMenu = useCallback((panelId: string, x: number, y: number) => {
+    setAddNodeMenu(null);
+    setContextMenu({ nodeId: panelId, x: Math.min(x, window.innerWidth - 170), y: Math.min(y, window.innerHeight - 250), kind: 'panel' });
+  }, []);
+  const saveBrowserConfiguration = async (name: string, settings: BrowserSettings) => {
+    if (!browserConfigPanel) return;
+    await window.ipcRenderer.invoke('browser:prepare', { panelId: browserConfigPanel.id, settings });
+    patchSession((current) => ({ ...current, layoutMode: 'manual', panels: current.panels.map((panel) => panel.id === browserConfigPanel.id
+      ? { ...panel, name, customized: true, metadata: { ...panel.metadata, browser_settings: settings } } : panel) }));
+  };
 
   const patchSession = useCallback((updater: (current: ProjectRuntimeSession) => ProjectRuntimeSession) => {
     onSessionChange(project.pt, (current) => {
@@ -367,8 +395,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     return {
       x: item ? item.x : NODE_START_X + (index % 3) * 690,
       y: item ? item.y : NODE_START_Y + Math.floor(index / 3) * 430,
-      w: getPanelWidth(spanW),
-      h: getPanelHeight(spanH),
+      w: panel.type === 'chromium' ? panel.metadata.browser_settings?.width ?? getPanelWidth(spanW) : getPanelWidth(spanW),
+      h: panel.type === 'chromium' ? panel.metadata.browser_settings?.height ?? getPanelHeight(spanH) : getPanelHeight(spanH),
       spanW,
       spanH
     };
@@ -418,12 +446,14 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   };
 
   const selectSinglePanel = (panelId: string) => {
+    setEditingTextItemId(null);
     setSelectedPanelIds([panelId]);
     setSelectedCanvasItemIds([]);
     handleSelectPanel(panelId);
   };
 
   const selectSingleCanvasItem = (itemId: string) => {
+    if (editingTextItemId !== itemId) setEditingTextItemId(null);
     setSelectedPanelIds([]);
     setSelectedCanvasItemIds([itemId]);
     patchSession((current) => ({ ...current, selectedPanelId: null }));
@@ -440,6 +470,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     setAgentConfigProvider(provider);
     setAgentConfigCommand(panel.metadata.agent_command ?? providerDefault);
     setAgentConfigName(panel.name);
+    setAgentConfigProfileId(panel.metadata.agent_profile_id || '');
     setAgentConfigError(null);
     setContextMenu(null);
   };
@@ -470,7 +501,10 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
         projectPath: project.pt,
         role: agentConfigRole,
         provider: agentConfigProvider,
-        command: agentConfigCommand.trim()
+        command: agentConfigCommand.trim(),
+        profileId: agentConfigRole === 'shell' ? undefined : agentConfigProfileId || undefined,
+        profileSnapshot: agentConfigRole !== 'shell' && !agentProfiles.some((profile) => profile.id === agentConfigProfileId)
+          && agentConfigPanel.metadata.agent_profile_snapshot?.id === agentConfigProfileId ? agentConfigPanel.metadata.agent_profile_snapshot : undefined
       });
       if (!result?.success) throw new Error(result?.error || 'Failed to configure terminal agent.');
 
@@ -486,7 +520,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
               runtime_role: agentConfigRole,
               agent_provider: agentConfigRole === 'shell' ? undefined : agentConfigProvider,
               agent_command: agentConfigRole === 'shell' ? undefined : agentConfigCommand.trim(),
-              agent_session_id: result.agentSessionId || undefined
+              agent_session_id: result.agentSessionId || undefined,
+              agent_profile_id: result.agentProfile?.id,
+              agent_profile_snapshot: result.agentProfile
             }
           }
           : panel)
@@ -536,7 +572,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       layoutMode: 'manual',
       panels: current.panels.map((item) => (
         item.id === panelId
-          ? { ...item, span: nextSpan, colSpan, rowSpan, customized: true }
+          ? { ...item, span: nextSpan, colSpan, rowSpan, customized: true,
+              ...(item.type === 'chromium' ? { metadata: { ...item.metadata, browser_settings: { ...DEFAULT_BROWSER_SETTINGS, ...item.metadata.browser_settings, width: getPanelWidth(colSpan), height: getPanelHeight(rowSpan) } } } : {}) }
           : item
       )),
       layout: normalizeLayout(current.layout.map((item) => (
@@ -592,6 +629,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
           { ...item, zIndex: getTopLayer(current) + 1 }
         ]
       }));
+      selectSingleCanvasItem(item.id);
       return;
     }
 
@@ -624,7 +662,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       const sameBrowserPanels = panelsRef.current.filter((p) => p.type === 'chromium');
       displayName = `Browser #${sameBrowserPanels.length + 1}`;
       status = 'on';
-      metadata = { initial_target: 'https://www.google.com' };
+      metadata = { initial_target: BROWSER_START_URL };
     }
 
     if (panelType === 'shell') {
@@ -686,6 +724,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       setAgentConfigProvider('codex');
       setAgentConfigCommand('codex');
       setAgentConfigName(displayName);
+      setAgentConfigProfileId('');
       setAgentConfigError(null);
     }
   };
@@ -753,8 +792,35 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const handleManualResize = (panelId: string, colSpan: number, rowSpan: number) => {
     updatePanelSize(panelId, colSpan, rowSpan);
   };
+  const resizeBrowserPanel = (panelId: string, width: number, height: number, x: number, y: number) => {
+    patchSession((current) => ({
+      ...current,
+      layoutMode: 'manual',
+      panels: current.panels.map((panel) => panel.id === panelId ? {
+        ...panel, customized: true,
+        metadata: { ...panel.metadata, browser_settings: { ...DEFAULT_BROWSER_SETTINGS, ...panel.metadata.browser_settings, width, height } }
+      } : panel),
+      layout: current.layout.map((item) => item.i === panelId ? { ...item, x, y } : item)
+    }));
+  };
 
   const updateCanvasItem = (itemId: string, patch: Partial<RuntimeCanvasItem>) => {
+    const source = canvasItems.find((item) => item.id === itemId);
+    if (source?.type === 'text' && patch.w === undefined && patch.h === undefined &&
+      (patch.text !== undefined || patch.fontFamily !== undefined || patch.fontSize !== undefined)) {
+      const next = { ...source, ...patch };
+      const measure = document.createElement('span');
+      Object.assign(measure.style, {
+        position: 'fixed', visibility: 'hidden', whiteSpace: 'pre',
+        fontFamily: next.fontFamily || 'Virgil, "Comic Sans MS", "Segoe Print", cursive',
+        fontSize: `${next.fontSize || 28}px`, lineHeight: '1.16', letterSpacing: 'normal'
+      });
+      measure.textContent = next.text || ' ';
+      document.body.appendChild(measure);
+      const bounds = measure.getBoundingClientRect();
+      measure.remove();
+      patch = { ...patch, w: Math.max(48, Math.ceil(bounds.width) + 12), h: Math.ceil(bounds.height) + 12 };
+    }
     patchSession((current) => ({
       ...current,
       canvasItems: (current.canvasItems || []).map((item) => (
@@ -768,8 +834,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       ...current,
       canvasItems: (current.canvasItems || []).filter((item) => item.id !== itemId)
     }));
-    if (textConfigItemId === itemId) {
-      setTextConfigItemId(null);
+    if (editingTextItemId === itemId) {
+      setEditingTextItemId(null);
     }
     setSelectedCanvasItemIds((current) => current.filter((id) => id !== itemId));
   };
@@ -1024,7 +1090,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const startCanvasItemDrag = (e: React.PointerEvent, item: RuntimeCanvasItem) => {
     const target = e.target as HTMLElement | null;
     if (e.button !== 0) return;
-    if (target?.closest('button, input, textarea, a')) return;
+    if (target?.closest('button, input, textarea, select, a')) return;
 
     e.preventDefault();
     e.stopPropagation();
@@ -1082,38 +1148,55 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     document.addEventListener('pointerup', handlePointerUp);
   };
 
-  const startCanvasItemResize = (e: React.PointerEvent, item: RuntimeCanvasItem) => {
+  const startCanvasItemResize = (e: React.PointerEvent, item: RuntimeCanvasItem, direction: TextResizeDirection) => {
     if (e.button !== 0 || item.type !== 'text') return;
 
     e.preventDefault();
     e.stopPropagation();
     selectSingleCanvasItem(item.id);
+    setEditingTextItemId(null);
+    textResizeCleanupRef.current?.();
 
     const startX = e.clientX;
     const startY = e.clientY;
     const startW = item.w;
     const startH = getTextDisplayHeight(item);
+    const startFontSize = item.fontSize || 28;
+    const horizontal = direction.includes('e') ? 1 : direction.includes('w') ? -1 : 0;
+    const vertical = direction.includes('s') ? 1 : direction.includes('n') ? -1 : 0;
+    const pointerId = e.pointerId;
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
-      const nextW = Math.max(48, startW + (moveEvent.clientX - startX) / zoom);
-      const nextH = Math.max(
-        getTextDisplayHeight({ ...item, h: 0 }),
-        startH + (moveEvent.clientY - startY) / zoom
+      if (moveEvent.pointerId !== pointerId) return;
+      const dx = (moveEvent.clientX - startX) / zoom;
+      const dy = (moveEvent.clientY - startY) / zoom;
+      const scale = clamp(
+        1 + (horizontal * startW * dx + vertical * startH * dy) /
+          (horizontal * horizontal * startW * startW + vertical * vertical * startH * startH),
+        Math.max(10 / startFontSize, 48 / startW), 512 / startFontSize
       );
-
+      const nextW = startW * scale;
+      const nextH = startH * scale;
       updateCanvasItem(item.id, {
+        x: item.x + (horizontal < 0 ? startW - nextW : horizontal === 0 ? (startW - nextW) / 2 : 0),
+        y: item.y + (vertical < 0 ? startH - nextH : vertical === 0 ? (startH - nextH) / 2 : 0),
         w: nextW,
-        h: nextH
+        h: nextH,
+        fontSize: startFontSize * scale
       });
     };
 
     const handlePointerUp = () => {
       document.removeEventListener('pointermove', handlePointerMove);
       document.removeEventListener('pointerup', handlePointerUp);
+      document.removeEventListener('pointercancel', handlePointerUp);
+      textResizeCleanupRef.current = null;
     };
 
     document.addEventListener('pointermove', handlePointerMove);
     document.addEventListener('pointerup', handlePointerUp);
+    document.addEventListener('pointercancel', handlePointerUp);
+    textResizeCleanupRef.current = handlePointerUp;
   };
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1129,11 +1212,12 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     }
 
     const target = e.target as HTMLElement | null;
-    if (target?.closest('.runtime-canvas-node, .runtime-canvas-item, button, input, textarea, webview')) return;
+    if (target?.closest('.runtime-canvas-node, .runtime-canvas-item, .runtime-text-toolbar, button, input, textarea, select, webview')) return;
 
     patchSession((current) => ({ ...current, selectedPanelId: null }));
     setSelectedPanelIds([]);
     setSelectedCanvasItemIds([]);
+    setEditingTextItemId(null);
     panDragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
@@ -1180,7 +1264,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
     e.preventDefault();
     const point = clientToCanvasPoint(e.clientX, e.clientY);
-    setTextConfigItemId(null);
+    setEditingTextItemId(null);
     setContextMenu(null);
     setAddNodeMenu({ x: e.clientX, y: e.clientY, canvasX: point.x, canvasY: point.y });
   };
@@ -1252,7 +1336,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
   // Persist the page a browser panel is on, so it reopens there after a restart.
   const handleBrowserNavigate = useCallback((panelId: string, url: string) => {
-    if (!/^(https?|file):/i.test(url)) return;
+    if (url !== BROWSER_START_URL && !/^(https?|file):/i.test(url)) return;
     patchSession((current) => {
       const target = current.panels.find((panel) => panel.id === panelId);
       if (!target || target.metadata.initial_target === url) return current;
@@ -1594,12 +1678,23 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                 } ${isSelectedItem ? 'is-selected' : ''}`}
                 style={{ left: item.x, top: item.y, width: item.w, height: itemHeight, zIndex: item.zIndex || 1 }}
                 onPointerDown={(e) => startCanvasItemDrag(e, item)}
+                tabIndex={item.type === 'text' ? 0 : undefined}
+                aria-label={item.type === 'text' ? `Text: ${item.text}` : undefined}
+                onFocus={() => { if (item.type === 'text' && !isSelectedItem) selectSingleCanvasItem(item.id); }}
+                onDoubleClick={() => {
+                  if (item.type === 'text') { selectSingleCanvasItem(item.id); setEditingTextItemId(item.id); }
+                }}
+                onKeyDown={(event) => {
+                  if (event.target !== event.currentTarget || item.type !== 'text') return;
+                  if (event.key === 'Enter') { event.preventDefault(); selectSingleCanvasItem(item.id); setEditingTextItemId(item.id); }
+                  if (event.key === 'Escape') { setEditingTextItemId(null); setSelectedCanvasItemIds([]); }
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
                   if (item.type === 'text') {
                     selectSingleCanvasItem(item.id);
-                    setTextConfigItemId(item.id);
+                    setContextMenu(null);
                     return;
                   }
                   handleContextMenu(e, item.id, 'item');
@@ -1607,7 +1702,23 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
               >
               {item.type === 'text' ? (
                 <>
-                  <div
+                  {editingTextItemId === item.id && isSelectedItem ? (
+                    <textarea
+                      autoFocus
+                      aria-label="Edit text content"
+                      value={item.text}
+                      className="runtime-text-editor runtime-text-display p-1 normal-case tracking-normal"
+                      style={{ color: item.color || 'var(--theme-fg)', fontSize: item.fontSize || 28, fontFamily: item.fontFamily || 'Virgil, "Comic Sans MS", "Segoe Print", cursive', lineHeight: 1.16 }}
+                      onChange={(event) => updateCanvasItem(item.id, { text: event.target.value })}
+                      onBlur={() => setEditingTextItemId(null)}
+                      onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (event.key === 'Escape' || (event.key === 'Enter' && (event.ctrlKey || event.metaKey))) {
+                          event.preventDefault(); setEditingTextItemId(null); event.currentTarget.parentElement?.focus();
+                        }
+                      }}
+                    />
+                  ) : <div
                     className="runtime-text-display p-1 select-none normal-case tracking-normal"
                     style={{
                       height: '100%',
@@ -1618,12 +1729,18 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                     }}
                   >
                     {item.text}
-                  </div>
-                  <button
-                    className="runtime-text-resize absolute -right-[7px] -bottom-[7px] h-[14px] w-[14px] border border-line-2 bg-panel"
-                    onPointerDown={(event) => startCanvasItemResize(event, item)}
-                    title="Resize text"
-                  />
+                  </div>}
+                  {isSelectedItem && editingTextItemId !== item.id && TEXT_RESIZE_DIRECTIONS.map((direction) => (
+                    <button
+                      key={direction}
+                      type="button"
+                      tabIndex={-1}
+                      className={`runtime-text-resize runtime-text-resize-${direction}`}
+                      onPointerDown={(event) => startCanvasItemResize(event, item, direction)}
+                      aria-label={`Scale text ${direction}`}
+                      title="Drag to scale text"
+                    />
+                  ))}
                 </>
               ) : (
                 <>
@@ -1692,13 +1809,24 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                 onToggleSize={handleToggleSize}
                 onUpdateSpans={updatePanelSize}
                 onManualResize={handleManualResize}
+                onBrowserResize={(id, width, height, deltaX, deltaY) => resizeBrowserPanel(id, width, height, frame.x + deltaX, frame.y + deltaY)}
                 onSelectPanel={handleSelectPanel}
                 onContextMenu={(e) => handleContextMenu(e, panel.id)}
                 onBrowserNavigate={handleBrowserNavigate}
+                onBrowserContextMenu={handleBrowserContextMenu}
               />
             </div>
           ))}
         </div>
+        {selectedTextItem && textToolbarPosition && !selectionRect && (
+          <TextToolbar
+            item={selectedTextItem}
+            {...textToolbarPosition}
+            onChange={(patch) => updateCanvasItem(selectedTextItem.id, patch)}
+            onEdit={() => setEditingTextItemId(selectedTextItem.id)}
+            onDelete={() => removeCanvasItem(selectedTextItem.id)}
+          />
+        )}
       </div>
 
       <div className="h-[28px] shrink-0 border-t border-line flex items-center px-[14px] bg-panel text-[10px] tracking-[0.18em] uppercase">
@@ -1774,19 +1902,20 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
             {agentConfigRole !== 'shell' && (
               <>
+                <label htmlFor="terminal-agent-profile" className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Agent profile</label>
+                <div className="mb-4">
+                  <Select id="terminal-agent-profile" value={agentConfigProfileId} disabled={agentConfigBusy} options={[
+                    { value: '', label: 'None · Terminus instructions only' },
+                    ...agentProfiles.map((profile) => ({ value: profile.id, label: profile.name })),
+                    ...(!agentProfiles.some((profile) => profile.id === agentConfigProfileId) && agentConfigPanel.metadata.agent_profile_snapshot && agentConfigProfileId ? [{ value: agentConfigProfileId, label: agentConfigPanel.metadata.agent_profile_snapshot.name + ' · Saved snapshot' }] : [])
+                  ]} onChange={setAgentConfigProfileId} />
+                  <p className="mt-2 text-[10px] leading-relaxed text-fg-mid">The Terminus role and CLI guide are added to the selected profile.</p>
+                </div>
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-[9px] tracking-[0.16em] uppercase text-fg-dim">Provider</label>
+                  <label htmlFor="terminal-provider" className="text-[9px] tracking-[0.16em] uppercase text-fg-dim">Provider</label>
                   <span className="text-[8px] text-accent border border-accent/30 px-1.5 py-0.5 font-mono uppercase">terminus cli</span>
                 </div>
-                <select
-                  value={agentConfigProvider}
-                  onChange={(event) => changeAgentProvider(event.target.value as AgentProvider)}
-                  className="w-full bg-panel/40 border border-line-2 px-2.5 py-2 text-[12px] text-fg outline-none focus:border-accent mb-4"
-                >
-                  {AGENT_PROVIDER_OPTIONS.map((provider) => (
-                    <option key={provider.value} value={provider.value}>{provider.label}</option>
-                  ))}
-                </select>
+                <div className="mb-4"><Select id="terminal-provider" value={agentConfigProvider} disabled={agentConfigBusy} onChange={changeAgentProvider} options={AGENT_PROVIDER_OPTIONS.map((provider) => ({ value: provider.value, label: provider.label }))} /></div>
 
                 <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Command</label>
                 <input
@@ -1795,6 +1924,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                   placeholder={agentConfigProvider === 'custom' ? 'agent command' : undefined}
                   className="w-full bg-panel/40 border border-line-2 px-2.5 py-2 text-[12px] text-fg outline-none focus:border-accent font-mono"
                 />
+                {agentConfigProvider === 'custom' && <p className="mt-2 text-[10px] text-fg-mid">Use {'{promptFile}'} for an instructions file, or {'{prompt}'} for an initial prompt.</p>}
               </>
             )}
 
@@ -1824,101 +1954,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
         </div>
       )}
 
-      {textConfigItem && (
-        <div
-          className="fixed inset-0 z-[60] bg-panel/35 flex items-center justify-center"
-          onMouseDown={() => setTextConfigItemId(null)}
-        >
-          <div
-            className="w-[360px] bg-panel border border-line p-4 shadow-2xl"
-            onMouseDown={(event) => event.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-line pb-3 mb-4">
-              <span className="text-[10px] tracking-[0.18em] uppercase text-fg-mid">Text style</span>
-              <button
-                className="text-[11px] text-fg-dim hover:text-accent font-mono"
-                onClick={() => setTextConfigItemId(null)}
-              >
-                CLOSE
-              </button>
-            </div>
-
-            <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Text</label>
-            <textarea
-              value={textConfigItem.text}
-              onChange={(event) => updateCanvasItem(textConfigItem.id, { text: event.target.value })}
-              className="w-full min-h-[86px] resize-none bg-panel/40 border border-line-2 px-2 py-2 text-[12px] text-fg outline-none mb-4 normal-case tracking-normal"
-            />
-
-            <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Font</label>
-            <select
-              value={textConfigItem.fontFamily || TEXT_FONT_OPTIONS[0].value}
-              onChange={(event) => updateCanvasItem(textConfigItem.id, { fontFamily: event.target.value })}
-              className="w-full bg-panel/40 border border-line-2 px-2 py-2 text-[12px] text-fg outline-none mb-4"
-            >
-              {TEXT_FONT_OPTIONS.map((font) => (
-                <option key={font.label} value={font.value}>{font.label}</option>
-              ))}
-            </select>
-
-            <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Size</label>
-            <div className="flex items-center gap-2 mb-4">
-              <button
-                className="h-8 w-8 border border-line-2 text-fg-mid hover:text-accent hover:border-accent"
-                onClick={() => updateCanvasItem(textConfigItem.id, { fontSize: clamp((textConfigItem.fontSize || 28) - 2, 10, 96) })}
-              >
-                -
-              </button>
-              <input
-                type="number"
-                min={10}
-                max={96}
-                value={textConfigItem.fontSize || 28}
-                onChange={(event) => updateCanvasItem(textConfigItem.id, { fontSize: clamp(Number(event.target.value) || 28, 10, 96) })}
-                className="flex-1 bg-panel/40 border border-line-2 px-2 py-2 text-[12px] text-fg outline-none font-mono"
-              />
-              <button
-                className="h-8 w-8 border border-line-2 text-fg-mid hover:text-accent hover:border-accent"
-                onClick={() => updateCanvasItem(textConfigItem.id, { fontSize: clamp((textConfigItem.fontSize || 28) + 2, 10, 96) })}
-              >
-                +
-              </button>
-            </div>
-
-            <label className="block text-[9px] tracking-[0.16em] uppercase text-fg-dim mb-1.5">Color</label>
-            <div className="flex items-center gap-2 mb-4">
-              {TEXT_COLOR_OPTIONS.map((color) => (
-                <button
-                  key={color}
-                  className="h-8 w-8 border border-line-2 hover:border-accent"
-                  style={{ background: color }}
-                  onClick={() => updateCanvasItem(textConfigItem.id, { color })}
-                />
-              ))}
-              <input
-                type="color"
-                value={textConfigItem.color?.startsWith('#') ? textConfigItem.color : '#ffffff'}
-                onChange={(event) => updateCanvasItem(textConfigItem.id, { color: event.target.value })}
-                className="h-8 w-10 bg-transparent border border-line-2 p-0"
-              />
-            </div>
-
-            <div className="flex items-center justify-between pt-3 border-t border-line">
-              <button
-                className="px-3 py-1.5 text-[10px] text-err hover:bg-err/10 border border-err/25"
-                onClick={() => removeCanvasItem(textConfigItem.id)}
-              >
-                DELETE
-              </button>
-              <button
-                className="px-3 py-1.5 text-[10px] text-accent hover:bg-accent/10 border border-accent/35"
-                onClick={() => setTextConfigItemId(null)}
-              >
-                DONE
-              </button>
-            </div>
-          </div>
-        </div>
+      {browserConfigPanel && (
+        <BrowserSettingsPanel key={browserConfigPanel.id} panel={browserConfigPanel} onClose={() => setBrowserConfigPanelId(null)} onSave={saveBrowserConfiguration} />
       )}
 
       {androidPicker && (
@@ -2045,6 +2082,12 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                     >
                       CONFIGURE AGENT
                     </button>
+                    <div className="h-[1px] bg-line my-1" />
+                  </>
+                )}
+                {contextMenuPanel?.type === 'chromium' && (
+                  <>
+                    <button onClick={() => openBrowserConfiguration(contextMenuPanel.id)} className="w-full text-left px-3 py-1.5 text-[10px] text-accent hover:bg-accent/10 rounded-[1px] font-mono tracking-wider transition-colors cursor-pointer">CONFIGURE BROWSER</button>
                     <div className="h-[1px] bg-line my-1" />
                   </>
                 )}

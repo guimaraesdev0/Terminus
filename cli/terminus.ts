@@ -20,7 +20,7 @@ type Parsed = { positionals: string[]; flags: Flags };
 
 class UsageError extends Error {}
 
-const BOOLEAN_FLAGS = new Set(['clear', 'no-enter', 'raw', 'json', 'stdin', 'help', 'failed', 'no-body', 'long', 'submit', 'system', 'loop', 'roads']);
+const BOOLEAN_FLAGS = new Set(['clear', 'no-enter', 'raw', 'json', 'stdin', 'help', 'failed', 'no-body', 'long', 'submit', 'system', 'loop', 'roads', 'default-user-agent']);
 
 function parseArgs(argv: string[]): Parsed {
   const positionals: string[] = [];
@@ -53,6 +53,28 @@ function parseArgs(argv: string[]): Parsed {
 const flag = (flags: Flags, name: string) => flags[name]?.[flags[name].length - 1];
 const flagList = (flags: Flags, name: string) => flags[name] || [];
 const hasFlag = (flags: Flags, name: string) => flag(flags, name) === 'true';
+
+function browserSettingsFlags(flags: Flags): Record<string, string | number> | undefined {
+  const settings: Record<string, string | number> = {};
+  for (const name of ['width', 'height']) {
+    const value = intFlag(flags, name);
+    if (value !== undefined) settings[name] = value;
+  }
+  const proxy = flag(flags, 'proxy');
+  if (proxy !== undefined) {
+    settings.proxyMode = proxy === 'system' || proxy === 'direct' ? proxy : 'custom';
+    settings.proxyRules = settings.proxyMode === 'custom' ? proxy : '';
+  }
+  const bypass = flag(flags, 'proxy-bypass');
+  if (bypass !== undefined) settings.proxyBypassRules = bypass;
+  const userAgent = flag(flags, 'user-agent');
+  if (userAgent !== undefined && hasFlag(flags, 'default-user-agent')) throw new UsageError('Choose --user-agent or --default-user-agent.');
+  if (userAgent !== undefined) settings.userAgent = userAgent;
+  if (hasFlag(flags, 'default-user-agent')) settings.userAgent = '';
+  const provider = flag(flags, 'provider');
+  if (provider !== undefined && provider !== 'chromium') throw new UsageError('Supported browser provider: chromium.');
+  return Object.keys(settings).length ? settings : undefined;
+}
 
 function intFlag(flags: Flags, name: string): number | undefined {
   const value = flag(flags, name);
@@ -196,16 +218,19 @@ Context
   terminus skill                          print the full agent guide (SKILL.md)
 
 Terminals
-  terminus terminal open [--name N] [--command CMD]
+  terminus terminal open [--name N] [--command CMD] [--role shell|worker|orchestrator] [--provider CLI] [--agent PROFILE_ID]
+  terminus agent list|get <profileId>
   terminus terminal read <panelId> [--tail N] [--raw] [--json]
   terminus terminal write <panelId> <text...> [--no-enter] [--stdin]
   terminus terminal key <panelId> <key...>  keys: ${Object.keys(KEY_SEQUENCES).join(', ')}
   terminus panel close <panelId>
 
 Browsers
-  terminus browser open [url] [--name N]
+  terminus browser open [url] [--name N] [--provider chromium] [--width PX] [--height PX] [--proxy RULES|system|direct] [--user-agent UA]
   terminus browser list
   terminus browser update <panelId> [--url U] [--name N]
+  terminus browser config <panelId> [--width PX] [--height PX] [--proxy RULES|system|direct] [--proxy-bypass RULES] [--user-agent UA|--default-user-agent]
+  terminus browser home <panelId>                     local Terminus start page
   terminus browser snapshot <panelId> [--max-text N] [--max-elements N]
   terminus browser element|click|hover|focus <panelId> (<index>|--index N|--selector CSS)
   terminus browser type <panelId> (<index>|--selector CSS) --text T [--clear]
@@ -268,7 +293,10 @@ async function runTerminal(parsed: Parsed) {
     case 'open':
       return print(await call('create-terminal', {
         name: flag(flags, 'name'),
-        initialCommand: flag(flags, 'command')
+        initialCommand: flag(flags, 'command'),
+        role: flag(flags, 'role'),
+        provider: flag(flags, 'provider'),
+        profileId: flag(flags, 'agent')
       }));
     case 'read': {
       const panelId = requireArg(parsed.positionals, 2, 'panelId');
@@ -309,11 +337,17 @@ async function runBrowser(parsed: Parsed) {
 
   switch (action) {
     case 'open':
-      return print(await call('create-browser', { target: parsed.positionals[2], name: flag(flags, 'name') }));
+      return print(await call('create-browser', { target: parsed.positionals[2], name: flag(flags, 'name'), settings: browserSettingsFlags(flags) }));
     case 'list':
       return print(await call('browser-list'));
     case 'update':
       return print(await call('update-browser', { panelId: panelId(), target: flag(flags, 'url'), name: flag(flags, 'name') }));
+    case 'config': {
+      const settings = browserSettingsFlags(flags);
+      return print(await call(settings ? 'browser-configure' : 'browser-get-config', { panelId: panelId(), settings }));
+    }
+    case 'home':
+      return print(await call('browser-navigate', { panelId: panelId(), url: 'terminus://browser/start' }));
     case 'snapshot':
       return print(await call('browser-snapshot', {
         panelId: panelId(),
@@ -633,6 +667,10 @@ async function main(argv: string[]) {
       return print({ environment: environment(), ...(await call<Record<string, unknown>>('whoami')) });
     case 'graph':
       return print(await call('list-panels'));
+    case 'agent':
+      if (parsed.positionals[1] === 'list') return print(await call('agent-profile-list'));
+      if (parsed.positionals[1] === 'get') return print(await call('agent-profile-get', { profileId: requireArg(parsed.positionals, 2, 'profileId') }));
+      throw new UsageError('Usage: terminus agent list | terminus agent get <profileId>');
     case 'skill': {
       const file = skillPath();
       if (!file) throw new Error('SKILL.md not found next to the terminus CLI.');

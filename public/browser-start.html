@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+  <title>Terminus — Browser</title>
+  <style>
+    :root { color-scheme: dark; --bg:#050505; --fg:#e6e6e6; --muted:#8a8a8a; --line:#262626; --accent:#a78bfa; }
+    * { box-sizing:border-box; }
+    html,body { margin:0; min-height:100%; }
+    body { min-height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--fg); font:12px/1.6 'JetBrains Mono',Consolas,monospace; overflow-x:hidden; }
+    header,footer { display:flex; justify-content:space-between; align-items:center; gap:16px; padding:14px 22px; color:var(--muted); font-size:10px; }
+    header { border-bottom:1px solid var(--line); } footer { border-top:1px solid var(--line); flex-wrap:wrap; }
+    .brand { color:var(--fg); font-weight:600; letter-spacing:.22em; }.brand span { color:var(--accent); }
+    .status { display:flex; align-items:center; gap:7px; }.status:before { content:''; width:5px; height:5px; border-radius:50%; background:var(--accent); }
+    main { flex:1; display:flex; flex-direction:column; justify-content:center; padding:38px clamp(24px,8vw,64px); }
+    .index { color:var(--accent); font-size:10px; letter-spacing:.15em; margin-bottom:18px; }
+    h1 { font-size:clamp(24px,5vw,38px); line-height:1.2; font-weight:500; letter-spacing:-.05em; margin:0 0 16px; }
+    p { color:var(--muted); max-width:42ch; margin:0; }
+    .guide { display:flex; gap:22px; flex-wrap:wrap; margin-top:28px; padding-top:18px; border-top:1px solid var(--line); max-width:440px; }
+    .guide div { flex:1; min-width:130px; }.guide b { display:block; color:var(--fg); font-size:11px; font-weight:500; margin-bottom:4px; }.guide span { color:var(--muted); font-size:10px; }
+    code { color:var(--accent); font:inherit; }
+    @media(max-height:360px) { header,footer { padding-top:8px;padding-bottom:8px; } main { padding-top:18px;padding-bottom:18px; }.index { margin-bottom:10px; } h1 { font-size:26px;margin-bottom:10px; }.guide { margin-top:16px;padding-top:12px; } }
+    @media(prefers-color-scheme:light) { :root { color-scheme:light;--bg:#ffffff;--fg:#111827;--muted:#6b7280;--line:#d7dce5;--accent:#2563eb; } }
+  </style>
+</head>
+<body>
+  <header><div class="brand">TERMIN<span>US</span></div><div class="status">Browser ready</div></header>
+  <main>
+    <div class="index">WORKSPACE / BROWSER</div>
+    <h1>A space to explore.</h1>
+    <p>Open your app, inspect a page, or let your agent take the next step.</p>
+    <div class="guide">
+      <div><b>Navigate</b><span>Enter a URL in the address bar above.</span></div>
+      <div><b>Configure</b><span>Right-click the panel header for proxy and user agent settings.</span></div>
+    </div>
+  </main>
+  <footer><span>Local start page · No external requests</span><code>terminus browser</code></footer>
+</body>
+</html>

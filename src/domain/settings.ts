@@ -27,11 +27,20 @@ export const SpeechSettingsSchema = z.object({
   modelSize: SpeechModelSizeSchema
 });
 
+export const OnboardingSettingsSchema = z.object({
+  status: z.enum(['pending', 'completed', 'skipped']),
+  firstSeenAt: z.string().datetime().nullable(),
+  finishedAt: z.string().datetime().nullable()
+});
+export type OnboardingSettings = z.infer<typeof OnboardingSettingsSchema>;
+export const DEFAULT_ONBOARDING_SETTINGS: OnboardingSettings = { status: 'pending', firstSeenAt: null, finishedAt: null };
+
 export const AppSettingsSchema = z.object({
   schemaVersion: z.literal(1),
   notifications: NotificationSettingsSchema,
   behavior: AppBehaviorSchema,
-  speech: SpeechSettingsSchema
+  speech: SpeechSettingsSchema,
+  onboarding: OnboardingSettingsSchema
 });
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
@@ -57,7 +66,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   schemaVersion: 1,
   notifications: DEFAULT_NOTIFICATION_SETTINGS,
   behavior: DEFAULT_BEHAVIOR_SETTINGS,
-  speech: DEFAULT_SPEECH_SETTINGS
+  speech: DEFAULT_SPEECH_SETTINGS,
+  onboarding: DEFAULT_ONBOARDING_SETTINGS
 };
 
 export const MISSION_NOTIFICATION_EVENTS = ['mission.completed', 'mission.failed'] as const;
@@ -82,4 +92,5 @@ export interface AppSettingsPatch {
   notifications?: NotificationSettingsPatch;
   behavior?: Partial<AppBehavior>;
   speech?: Partial<SpeechSettings>;
+  onboarding?: OnboardingSettings;
 }
