@@ -9,6 +9,7 @@ import type {
 } from '../../domain/runtime';
 import { appendConsole, registerBrowserPanel } from '../../utils/browserRegistry';
 import { AndroidScreen } from './AndroidScreen';
+import { BROWSER_START_URL, browserPartition, DEFAULT_BROWSER_SETTINGS, MIN_BROWSER_WIDTH, MIN_BROWSER_HEIGHT, MAX_BROWSER_SIZE } from '../../domain/browser';
 
 export type AgentPanel = RuntimePanel;
 export type { AgentProvider, AgentRuntimeRole };
@@ -20,9 +21,11 @@ interface TerminalPanelProps extends React.HTMLAttributes<HTMLDivElement> {
   onToggleSize?: (panelId: string) => void;
   onUpdateSpans?: (panelId: string, colSpan: number, rowSpan: number) => void;
   onManualResize?: (panelId: string, colSpan: number, rowSpan: number, commit?: boolean) => void;
+  onBrowserResize?: (panelId: string, width: number, height: number, deltaX: number, deltaY: number) => void;
   onSelectPanel?: (panelId: string) => void;
   onContextMenu?: (e: React.MouseEvent) => void;
   onBrowserNavigate?: (panelId: string, url: string) => void;
+  onBrowserContextMenu?: (panelId: string, x: number, y: number) => void;
 }
 
 export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps>(({
@@ -32,22 +35,50 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
   onToggleSize,
   onUpdateSpans,
   onManualResize,
+  onBrowserResize,
   onSelectPanel,
   onContextMenu,
   onBrowserNavigate,
+  onBrowserContextMenu,
   className = '',
   style,
   ...rest
 }, ref) => {
   const webviewRef = useRef<any>(null);
   const handleNavigateRef = useRef<any>(null);
-  const [urlInput, setUrlInput] = useState(panel.metadata.initial_target || 'https://www.google.com');
+  const [urlInput, setUrlInput] = useState(panel.metadata.initial_target || BROWSER_START_URL);
+  const initialBrowserTargetRef = useRef(panel.metadata.initial_target || BROWSER_START_URL);
+  const [browserReady, setBrowserReady] = useState(false);
+  const [browserError, setBrowserError] = useState<string | null>(null);
+  const { proxyMode, proxyRules, proxyBypassRules, userAgent } = panel.metadata.browser_settings || DEFAULT_BROWSER_SETTINGS;
+  useEffect(() => {
+    if (panel.type !== 'chromium') return;
+    let disposed = false;
+    window.ipcRenderer.invoke('browser:prepare', { panelId: panel.id, settings: { proxyMode, proxyRules, proxyBypassRules, userAgent } }).then(() => {
+      if (!disposed) { setBrowserReady(true); setBrowserError(null); }
+    }).catch((error: Error) => { if (!disposed) setBrowserError(error.message); });
+    return () => { disposed = true; };
+  }, [panel.type, panel.id, proxyMode, proxyRules, proxyBypassRules, userAgent]);
+
+  useEffect(() => {
+    if (panel.type !== 'chromium') return;
+    const handleMenu = (_event: unknown, payload: { panelId: string; x: number; y: number }) => {
+      if (payload.panelId !== panel.id || !webviewRef.current) return;
+      const node = webviewRef.current;
+      const rect = node.getBoundingClientRect();
+      onBrowserContextMenu?.(panel.id, rect.left + payload.x * rect.width / node.clientWidth, rect.top + payload.y * rect.height / node.clientHeight);
+    };
+    window.ipcRenderer.on('browser:context-menu', handleMenu);
+    return () => { window.ipcRenderer.off('browser:context-menu', handleMenu); };
+  }, [panel.type, panel.id, onBrowserContextMenu]);
   const [isPointerResizing, setIsPointerResizing] = useState(false);
 
   const terminalContainerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const baseFontSizeRef = useRef<number>(12);
   const panelRootRef = useRef<HTMLDivElement | null>(null);
+  const browserResizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => browserResizeCleanupRef.current?.(), []);
   const isSelectedRef = useRef(isSelected);
 
   useEffect(() => {
@@ -262,7 +293,7 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
   useEffect(() => {
     if (panel.type !== 'chromium') return;
 
-    const nextTarget = panel.metadata.initial_target || 'https://www.google.com';
+    const nextTarget = panel.metadata.initial_target || BROWSER_START_URL;
     setUrlInput(nextTarget);
 
     if (webviewRef.current) {
@@ -315,6 +346,13 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
           try {
             const webContentsId = node.getWebContentsId();
             window.ipcRenderer.invoke('browser:attach-cdp', { panelId: panel.id, webContentsId }).catch(() => undefined);
+            if (node.getURL() === BROWSER_START_URL) {
+              const styles = getComputedStyle(document.documentElement);
+              const colors = Object.fromEntries(['bg', 'fg', 'line', 'accent'].map((key) => [key, styles.getPropertyValue(`--theme-${key}`).trim()]));
+              colors.muted = styles.getPropertyValue('--theme-fg-mid').trim();
+              const mode = document.documentElement.dataset.themeMode === 'white' ? 'light' : 'dark';
+              node.insertCSS(`html:root { color-scheme: ${mode}; ${Object.entries(colors).map(([key, value]) => `--${key}: ${value};`).join(' ')} }`).catch((error: Error) => console.warn('Could not apply browser start-page theme:', error));
+            }
           } catch {
             // Webview not attached yet; the next dom-ready retries.
           }
@@ -333,7 +371,9 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
     e.preventDefault();
     let url = urlInput.trim();
     if (!url) return;
-    if (!/^https?:\/\//i.test(url)) {
+    if (url === BROWSER_START_URL || url === 'about:blank') {
+      // Internal pages need no scheme normalization.
+    } else if (!/^https?:\/\//i.test(url)) {
       url = `https://${url}`;
     }
     if (webviewRef.current) {
@@ -371,6 +411,43 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
     if (ref) {
       ref.current = node;
     }
+  };
+
+  const startBrowserResize = (event: React.PointerEvent, direction: string) => {
+    if (event.button !== 0 || !panelRootRef.current || !onBrowserResize) return;
+    event.preventDefault(); event.stopPropagation();
+    browserResizeCleanupRef.current?.();
+    const node = panelRootRef.current;
+    const bounds = node.getBoundingClientRect();
+    const startWidth = node.offsetWidth;
+    const startHeight = node.offsetHeight;
+    const scale = bounds.width / startWidth;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pointerId = event.pointerId;
+    const horizontal = direction.includes('e') ? 1 : direction.includes('w') ? -1 : 0;
+    const vertical = direction.includes('s') ? 1 : direction.includes('n') ? -1 : 0;
+    setIsPointerResizing(true);
+    node.setPointerCapture(pointerId);
+    const move = (next: PointerEvent) => {
+      if (next.pointerId !== pointerId) return;
+      const width = Math.round(Math.min(MAX_BROWSER_SIZE, Math.max(MIN_BROWSER_WIDTH, startWidth + horizontal * (next.clientX - startX) / scale)));
+      const height = Math.round(Math.min(MAX_BROWSER_SIZE, Math.max(MIN_BROWSER_HEIGHT, startHeight + vertical * (next.clientY - startY) / scale)));
+      onBrowserResize(panel.id, width, height, horizontal < 0 ? startWidth - width : 0, vertical < 0 ? startHeight - height : 0);
+    };
+    const cleanup = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', finish);
+      document.removeEventListener('pointercancel', cancel);
+      if (node.hasPointerCapture(pointerId)) node.releasePointerCapture(pointerId);
+      browserResizeCleanupRef.current = null;
+    };
+    const finish = (next: PointerEvent) => { if (next.pointerId !== pointerId) return; move(next); cleanup(); setIsPointerResizing(false); };
+    const cancel = (next: PointerEvent) => { if (next.pointerId !== pointerId) return; cleanup(); setIsPointerResizing(false); };
+    browserResizeCleanupRef.current = cleanup;
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', finish);
+    document.addEventListener('pointercancel', cancel);
   };
 
   const startManualResize = (e: React.PointerEvent, mode: 'width' | 'height' | 'both') => {
@@ -459,6 +536,7 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
         {panel.metadata.runtime_role === 'worker' && (
           <span className="text-[8px] text-fg-dim border border-line px-1 py-0.5 font-mono uppercase">WORKER</span>
         )}
+        {panel.type === 'shell' && panel.metadata.runtime_role !== 'shell' && panel.metadata.agent_profile_snapshot && <span className="text-[9px] text-accent">{panel.metadata.agent_profile_snapshot.name}</span>}
         {panel.type === 'android' && (
           <span className="text-[8px] text-ok border border-ok/30 px-1 py-0.5 font-mono uppercase">ADB {panel.metadata.android_serial}</span>
         )}
@@ -512,6 +590,7 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
               ↻
             </button>
 
+            <button onClick={() => webviewRef.current?.loadURL(BROWSER_START_URL)} title="Terminus start page" aria-label="Terminus start page" className="text-accent text-[10px] hover:text-fg transition-colors">T</button>
             <form onSubmit={handleUrlSubmit} className="flex-1 flex m-0">
               <div className="flex-1 bg-bg border border-line px-2.5 py-0.5 rounded-[2px] text-[10px] font-mono text-fg-dim flex items-center gap-1.5 focus-within:border-accent transition-colors">
                 <span className="text-ok text-[9px] select-none">L</span>
@@ -527,12 +606,14 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
 
           <div className="flex-1 relative overflow-hidden bg-white">
             <div className={`panel-browser-overlay absolute inset-0 z-50 bg-transparent ${isPointerResizing ? 'block' : 'hidden'}`} />
-            <webview
+            {browserReady ? <webview
               ref={webviewCallbackRef}
-              src={panel.metadata.initial_target || 'https://www.google.com'}
+              src={initialBrowserTargetRef.current}
+              partition={browserPartition(panel.id)}
+              useragent={panel.metadata.browser_settings?.userAgent || undefined}
               className="absolute inset-0 w-full h-full"
               style={{ width: '100%', height: '100%', border: 'none' }}
-            />
+            /> : <div className="absolute inset-0 flex items-center justify-center bg-panel px-4 text-center text-[11px] text-fg-mid">{browserError || 'Preparing browser…'}</div>}
           </div>
         </div>
       ) : (
@@ -557,6 +638,9 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
         </div>
       )}
 
+      {panel.type === 'chromium' ? ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'].map((direction) => (
+        <button key={direction} type="button" aria-label={`Resize browser ${direction}`} title="Resize browser" className={`panel-edge-resize browser-edge-resize browser-edge-resize-${direction}`} onPointerDown={(event) => startBrowserResize(event, direction)} />
+      )) : <>
       <div
         className="panel-edge-resize panel-edge-resize-e"
         onPointerDown={(e) => startManualResize(e, 'width')}
@@ -569,6 +653,7 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
         className="panel-edge-resize panel-edge-resize-se"
         onPointerDown={(e) => startManualResize(e, 'both')}
       />
+      </>}
     </div>
   );
 });

@@ -38,8 +38,23 @@ terminus terminal write <panelId> "<prompt>"      # types the text and presses E
 terminus terminal write <panelId> --stdin < file  # long or multi-line prompts without quoting issues
 terminus terminal key <panelId> ctrl-c            # enter, esc, tab, up, down, ctrl-c, ...
 terminus terminal open --name build --command "npm run build"
+terminus agent list                              # saved profiles: id, name, instructions, revision
+terminus agent get <profileId>
+terminus terminal open --name frontend --role worker --provider codex --agent <profileId>
 terminus panel close <panelId>
 ```
+
+Agent profiles are independent of providers and runtime roles. Starting an agent
+terminal adds the Terminus CLI guide, its worker/orchestrator role and the chosen
+profile's instructions. `TERMINUS_INSTRUCTIONS_FILE` identifies that session's
+combined instructions. The profile is snapshotted with the terminal, so editing
+or deleting a saved profile does not change a running or restored session.
+Providers: `codex`, `claude`, `gemini`, `opencode`, `kimi`, `cursor`, `grok`,
+`copilot`, or `custom`. The CLI must already be installed and authenticated.
+Only orchestrators can create another orchestrator; workers cannot promote
+their own role. Worker mission commands remain blocked by the bridge.
+For provider-specific loading and resume behavior, read
+[provider integrations](references/providers.md).
 
 Delegating to an agent terminal (worker running Codex, Claude Code, Gemini,
 OpenCode, ...):
@@ -59,7 +74,18 @@ TUIs accept it as a submitted prompt instead of a paste.
 
 ```
 terminus browser open https://localhost:5173 --name app
+terminus browser open                            # local Terminus start page; no external navigation
+terminus browser open https://example.com --proxy http://127.0.0.1:8080 --user-agent "MyTestBrowser/1.0"
 terminus browser list
+terminus browser update <panelId> --name preview  # rename; --url changes the page
+terminus browser config <panelId>                # provider and saved connection settings
+terminus browser config <panelId> --width 1100 --height 760  # freely resize the panel in pixels
+terminus browser open --name preview --width 900 --height 640
+terminus browser config <panelId> --proxy socks5://127.0.0.1:1080 --proxy-bypass "localhost;127.0.0.1"
+terminus browser config <panelId> --proxy direct  # remove proxy; --proxy system restores system settings
+terminus browser config <panelId> --user-agent "MyTestBrowser/1.0"
+terminus browser config <panelId> --default-user-agent
+terminus browser home <panelId>                  # return to the internal start page
 terminus browser snapshot <panelId>               # url, title, text, interactive elements with index + selector
 terminus browser click <panelId> 12               # by snapshot index
 terminus browser click <panelId> --selector "button[type=submit]"
@@ -71,6 +97,25 @@ terminus browser navigate <panelId> https://example.com
 terminus browser console <panelId> --limit 50
 terminus browser screenshot <panelId>             # saves a PNG and returns its path (use as evidence)
 ```
+
+The embedded provider is `chromium` (`browser open --provider chromium`). Each
+panel has an isolated persistent session. Proxy and user agent settings are
+saved with the project's runtime and applied before the first navigation.
+Panel width and height are also persisted. They are exact outer dimensions in
+pixels, including the header and address bar, independent of canvas zoom.
+Width ranges from 320 to 16384 and height from 220 to 16384. Changing only the
+dimensions preserves the page and its session; it does not reload the browser.
+Use `browser config` to read the actual current dimensions. In the UI, use the
+single **Configure Browser** menu entry: General, Proxy and User agent tabs.
+`browser config` without flags only reads settings. Changes to the proxy or
+user agent reload the page; finish any in-progress form before changing them.
+Proxy rules accept HTTP, HTTPS, SOCKS4 and SOCKS5 host/port endpoints without
+authentication. Bypass rules are semicolon-separated. Changing the user agent
+updates request headers and `navigator.userAgent`; it does not emulate another
+browser engine or a mobile viewport. Use `browser cdp` for viewport emulation.
+After a change, use `browser config` to inspect saved settings and `browser eval`
+with `navigator.userAgent` to verify the live identity. The internal start page
+is `terminus://browser/start` and loads no remote assets.
 
 Take a fresh `snapshot` after every navigation or DOM change: indexes are only
 valid for the snapshot that produced them.

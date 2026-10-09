@@ -1,13 +1,18 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { OnboardingScreen } from './screens/OnboardingScreen';
+import { getOnboarding, type OnboardingInfo } from './utils/onboardingService';
 import { StartupScreen } from './screens/StartupScreen';
 import { ProjectsScreen } from './screens/ProjectsScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 import { WorkspaceScreen } from './screens/WorkspaceScreen';
 import type { ProjectRuntimeSession } from './screens/WorkspaceScreen';
+import { AgentsScreen } from './screens/AgentsScreen';
+import { listAgentProfiles } from './utils/agentProfileService';
+import type { AgentProfile, AgentProfileSnapshot } from './domain/agentProfiles';
 import { MissionsScreen } from './screens/MissionsScreen';
 import { Agent, INITIAL_AGENTS } from './mock/agents';
 import type { AgentPanel, AgentProvider, AgentRuntimeRole } from './components/workspace/TerminalPanel';
-import { buildAutoLayout, getBalancedSpans, normalizeLayout } from './utils/runtimeLayout';
+import { buildAutoLayout, getBalancedSpans, normalizeLayout, NODE_START_X, NODE_START_Y, GRID_Y } from './utils/runtimeLayout';
 import {
   browserClick,
   browserEvaluate,
@@ -21,6 +26,8 @@ import {
   browserWaitFor
 } from './utils/browserAutomation';
 import type { ElementTarget } from './utils/browserAutomation';
+import { BROWSER_START_URL, parseBrowserSettings } from './domain/browser';
+import { RuntimePanelSchema } from './domain/runtime';
 import {
   getBrowserPanel,
   getConsoleBuffer,
@@ -47,9 +54,25 @@ const createEmptyRuntimeSession = (): ProjectRuntimeSession => ({
 });
 
 function App() {
+  const [onboardingInfo, setOnboardingInfo] = useState<OnboardingInfo | null>(null);
+  const [onboardingLoadError, setOnboardingLoadError] = useState<string | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const loadOnboarding = useCallback(async () => {
+    setOnboardingLoadError(null);
+    try { setOnboardingInfo(await getOnboarding()); }
+    catch (error) { setOnboardingLoadError(error instanceof Error ? error.message : 'Please try again.'); }
+  }, []);
+  useEffect(() => { void loadOnboarding(); }, [loadOnboarding]);
   const [currentScreen, setCurrentScreen] = useState<ScreenState>('startup');
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [agents] = useState<Agent[]>(INITIAL_AGENTS);
+  const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
+  const [agentProfilesError, setAgentProfilesError] = useState<string | null>(null);
+  const reloadAgentProfiles = useCallback(async () => {
+    try { setAgentProfiles(await listAgentProfiles()); setAgentProfilesError(null); }
+    catch (error) { setAgentProfilesError(error instanceof Error ? error.message : 'Could not load agent profiles.'); }
+  }, []);
+  useEffect(() => { void reloadAgentProfiles(); }, [reloadAgentProfiles]);
   const [runtimeSessions, setRuntimeSessions] = useState<Record<string, ProjectRuntimeSession>>({});
   const runtimeSessionsRef = useRef<Record<string, ProjectRuntimeSession>>({});
 
@@ -195,6 +218,7 @@ function App() {
       const initialCommand = asOptionalString(payload.initialCommand) || '';
       const requestedName = asOptionalString(payload.name);
       const requestedOrchestratorNodeId = asOptionalString(payload.orchestratorNodeId);
+      const metadata = RuntimePanelSchema.shape.metadata.parse(payload.metadata || { initial_command: initialCommand });
 
       let createdPanel: AgentPanel | null = null;
 
@@ -209,7 +233,7 @@ function App() {
           status: 'run',
           logs: '',
           type: 'shell',
-          metadata: { initial_command: initialCommand },
+          metadata,
           colSpan: autoSize.colSpan,
           rowSpan: autoSize.rowSpan
         };
@@ -250,8 +274,8 @@ function App() {
                 ...current.layout.filter((item) => current.panels.some((panel) => panel.id === item.i)),
                 {
                   i: nextPanel.id,
-                  x: 0,
-                  y: Infinity,
+                  x: NODE_START_X,
+                  y: Math.max(NODE_START_Y, ...current.layout.filter((item) => Number.isFinite(item.y)).map((item) => item.y + (current.panels.find((panel) => panel.id === item.i)?.metadata.browser_settings?.height || GRID_Y * item.h) + 40)),
                   w: nextPanel.colSpan || 3,
                   h: nextPanel.rowSpan || 1,
                   minW: 1,
@@ -269,11 +293,12 @@ function App() {
       const projectPath = asRequiredString(payload.projectPath, 'projectPath');
       const panelId = asRequiredString(payload.panelId, 'panelId');
       const isAndroid = command === 'create-android-panel';
-      const target = asOptionalString(payload.target) || 'https://www.google.com';
+      const target = asOptionalString(payload.target) || BROWSER_START_URL;
       const serial = isAndroid ? asRequiredString(payload.serial, 'serial') : null;
       const model = asOptionalString(payload.model);
       const requestedName = asOptionalString(payload.name);
       const requestedOrchestratorNodeId = asOptionalString(payload.orchestratorNodeId);
+      const browserSettings = isAndroid ? undefined : parseBrowserSettings(payload.browserSettings);
 
       let createdPanel: AgentPanel | null = null;
 
@@ -299,13 +324,14 @@ function App() {
             status: 'on',
             logs: '',
             type: 'chromium',
-            metadata: { initial_target: target },
+            metadata: { initial_target: target, browser_settings: browserSettings },
             colSpan: autoSize.colSpan,
             rowSpan: autoSize.rowSpan
           };
         createdPanel = nextPanel;
 
-        const nextPanels = current.layoutMode === 'auto'
+        const layoutMode = browserSettings?.width !== undefined || browserSettings?.height !== undefined ? 'manual' : current.layoutMode;
+        const nextPanels = layoutMode === 'auto'
           ? [...current.panels.map((panel) => ({ ...panel, ...getBalancedSpans(newCount) })), nextPanel]
           : [...current.panels, nextPanel];
 
@@ -313,8 +339,8 @@ function App() {
           ...prev,
           [projectPath]: {
             ...current,
+            layoutMode,
             panels: nextPanels,
-            layoutMode: current.layoutMode,
             selectedPanelId: current.selectedPanelId,
             connections: requestedOrchestratorNodeId && current.panels.some((panel) => panel.id === requestedOrchestratorNodeId)
               ? [
@@ -334,7 +360,7 @@ function App() {
                 ...(current.canvasItems || []).map((item) => item.zIndex || 1)
               ) + 1
             },
-            layout: current.layoutMode === 'auto'
+            layout: layoutMode === 'auto'
               ? buildAutoLayout(nextPanels)
               : normalizeLayout([
                 ...current.layout.filter((item) => current.panels.some((panel) => panel.id === item.i)),
@@ -360,6 +386,7 @@ function App() {
       const panelId = asRequiredString(payload.panelId, 'panelId');
       const target = asOptionalString(payload.target);
       const requestedName = asOptionalString(payload.name);
+      const browserSettings = payload.browserSettings === undefined ? undefined : parseBrowserSettings(payload.browserSettings);
 
       setRuntimeSessions((prev) => {
         const current = prev[projectPath] || createEmptyRuntimeSession();
@@ -367,14 +394,17 @@ function App() {
           ...prev,
           [projectPath]: {
             ...current,
+            layoutMode: browserSettings?.width !== undefined || browserSettings?.height !== undefined ? 'manual' : current.layoutMode,
             panels: current.panels.map((panel) => (
               panel.id === panelId
                 ? {
                   ...panel,
                   name: requestedName || panel.name,
+                  customized: browserSettings?.width !== undefined || browserSettings?.height !== undefined ? true : panel.customized,
                   metadata: {
                     ...panel.metadata,
-                    initial_target: target || panel.metadata.initial_target
+                    initial_target: target || panel.metadata.initial_target,
+                    ...(browserSettings ? { browser_settings: browserSettings } : {})
                   }
                 }
                 : panel
@@ -618,6 +648,8 @@ function App() {
             role,
             provider: panel.metadata.agent_provider || 'codex',
             command: panel.metadata.agent_command,
+            profileId: panel.metadata.agent_profile_id,
+            profileSnapshot: panel.metadata.agent_profile_snapshot,
             sessionId: panel.metadata.agent_session_id || null,
             resume: true
           })
@@ -667,6 +699,8 @@ function App() {
     provider: string | null;
     command?: string | null;
     sessionId?: string | null;
+    profileId?: string;
+    profileSnapshot?: AgentProfileSnapshot;
   }
 
   const normalizeProjectPathKey = (value: string) => value.replace(/\\/g, '/').toLowerCase();
@@ -706,7 +740,9 @@ function App() {
             runtime_role: role as AgentRuntimeRole | undefined,
             agent_provider: role ? (session.provider || 'codex') as AgentProvider : undefined,
             agent_command: role ? (session.command || '') : undefined,
-            agent_session_id: role ? (session.sessionId || undefined) : undefined
+            agent_session_id: role ? (session.sessionId || undefined) : undefined,
+            agent_profile_id: session.profileId,
+            agent_profile_snapshot: session.profileSnapshot
           },
           colSpan: 3,
           rowSpan: 1
@@ -842,6 +878,10 @@ function App() {
     setCurrentScreen('startup');
   };
 
+  if (!onboardingInfo || (onboardingInfo.state.status === 'pending' && !onboardingDismissed)) {
+    return <OnboardingScreen info={onboardingInfo} loadError={onboardingLoadError} onRetry={() => void loadOnboarding()} onFinish={() => setOnboardingDismissed(true)} />;
+  }
+
   return (
     <>
       {currentScreen === 'startup' && (
@@ -870,6 +910,9 @@ function App() {
           onNewProject={handleNewProjectTrigger}
         />
       )}
+      {currentScreen === 'agents' && (
+        <AgentsScreen project={activeProject} onNavigate={handleNavigate} profiles={agentProfiles} onProfilesChange={setAgentProfiles} loadError={agentProfilesError} onReload={() => void reloadAgentProfiles()} totalPanelsCount={totalPanelsCount} onCloseProject={handleCloseProject} />
+      )}
       {currentScreen === 'settings' && (
         <SettingsScreen 
           onNavigate={handleNavigate as any} 
@@ -891,7 +934,8 @@ function App() {
         <WorkspaceScreen 
           project={activeProject as any} 
           onNavigate={handleNavigate as any} 
-          agents={agents} 
+          agents={agents}
+          agentProfiles={agentProfiles}
           session={activeRuntimeSession}
           totalPanelsCount={totalPanelsCount}
           onSessionChange={updateRuntimeSession}

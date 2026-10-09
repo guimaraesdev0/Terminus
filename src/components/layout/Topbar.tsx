@@ -70,11 +70,13 @@ export const Topbar: React.FC<TopbarProps> = ({
           {navItem('runtime', 'Runtime')}
           {navItem('missions', 'Missions')}
           {navItem('projects', 'Projects')}
+          {navItem('agents', 'Agents')}
           {navItem('settings', 'Settings')}
         </nav>
       ) : (
         <nav className="flex gap-[22px] ml-[32px]">
           {navItem('projects', 'Projects')}
+          {navItem('agents', 'Agents')}
           {navItem('settings', 'Settings')}
         </nav>
       )}
