@@ -1,4 +1,11 @@
 /// <reference types="vite/client" />
+declare const __TERMINUS_BUILD__: {
+  channel: 'stable' | 'canary';
+  productName: string;
+  packageName: string;
+  appId: string;
+  iconFile: string;
+};
 
 declare namespace JSX {
   interface IntrinsicElements {

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, session, protocol } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, session, protocol, nativeImage } from 'electron'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs'
@@ -29,6 +29,16 @@ import type { AppSettingsPatch } from '../src/domain/settings'
 import type { Mission } from '../src/domain/missions'
 const require = createRequire(import.meta.url)
 const pty = require('node-pty')
+const buildIdentity = __TERMINUS_BUILD__
+if (app.isPackaged) {
+  // The packaged npm name determines the channel's data folder. Keep the
+  // stable package name unchanged so existing stable data remains in place.
+  const userData = app.getPath('userData')
+  const sessionData = app.getPath('sessionData')
+  app.setName(buildIdentity.productName)
+  app.setPath('userData', userData)
+  app.setPath('sessionData', sessionData)
+}
 protocol.registerSchemesAsPrivileged([{ scheme: 'terminus', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
 
 const activeShells = new Map<string, any>()
@@ -1488,7 +1498,8 @@ function createWindow() {
     minWidth: 1600,
     minHeight: 900,
     frame: false,
-    icon: path.join(process.env.VITE_PUBLIC, 'electron-vite.svg'),
+    icon: path.join(process.env.VITE_PUBLIC, buildIdentity.iconFile),
+    title: buildIdentity.productName,
     webPreferences: {
       preload: path.join(__dirname, 'preload.mjs'),
       webviewTag: true,
@@ -1527,7 +1538,9 @@ function createWindow() {
   ipcMain.handle('get-system-info', () => {
     return {
       platform: process.platform,
-      arch: process.arch
+      arch: process.arch,
+      appName: buildIdentity.productName,
+      releaseChannel: buildIdentity.channel
     }
   })
 
@@ -1579,16 +1592,17 @@ function createWindow() {
 // explicitly with Cmd + Q.
 function setupTray() {
   if (tray) return
-  tray = new Tray(createTerminusTrayIcon())
-  tray.setToolTip('Terminus Agent')
+  const icon = nativeImage.createFromPath(path.join(process.env.VITE_PUBLIC, buildIdentity.iconFile))
+  tray = new Tray(icon.isEmpty() ? createTerminusTrayIcon() : icon.resize({ width: 32, height: 32 }))
+  tray.setToolTip(buildIdentity.productName)
   tray.setContextMenu(Menu.buildFromTemplate([
     {
-      label: 'Show Terminus',
+      label: `Show ${buildIdentity.productName}`,
       click: () => showMainWindow()
     },
     { type: 'separator' },
     {
-      label: 'Close Terminus',
+      label: `Close ${buildIdentity.productName}`,
       click: () => {
         isQuitting = true
         app.quit()
@@ -2089,7 +2103,7 @@ function setupBehaviorHandlers() {
     if (!settings.onboarding.firstSeenAt) {
       settings = await settingsStore.update({ onboarding: { ...settings.onboarding, firstSeenAt: new Date().toISOString() } })
     }
-    return { state: settings.onboarding, version: app.getVersion(), channel: app.getVersion().includes('canary') ? 'canary' : app.isPackaged ? 'stable' : 'development' }
+    return { state: settings.onboarding, version: app.getVersion(), channel: buildIdentity.channel === 'canary' ? 'canary' : app.isPackaged ? 'stable' : 'development' }
   })
   ipcMain.handle('onboarding:finish', async (event, status: unknown) => {
     if (event.sender !== win?.webContents) throw new Error('Onboarding is only available to the app.')
@@ -2188,7 +2202,7 @@ function setupMediaPermissionHandler() {
 app.whenReady().then(() => {
   // Windows toasts require a stable AppUserModelId to match the packaged shortcut.
   if (process.platform === 'win32') {
-    app.setAppUserModelId('com.terminus.agent')
+    app.setAppUserModelId(buildIdentity.appId)
   }
 
   setupThemeHandler()

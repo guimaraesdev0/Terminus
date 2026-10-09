@@ -31,7 +31,7 @@ export const Titlebar: React.FC = () => {
         </button>
       </div>
       <div className="flex-1 text-center text-fg-mid text-[11px] tracking-[0.18em] uppercase">
-        terminus — runtime
+        terminus{__TERMINUS_BUILD__.channel === 'canary' ? ' canary' : ''} — runtime
       </div>
       <div className="text-fg-dim text-[11px] tracking-[0.05em]">
         v{(window as any).appVersion || '0.1.0'} · {(window as any).sysInfo?.platform || 'darwin'} · {(window as any).sysInfo?.arch || 'arm64'}
