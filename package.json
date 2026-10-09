@@ -5,10 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "npm run cli:build && vite",
-    "build": "tsc && npm run cli:build && vite build && electron-builder",
+    "build": "tsc && npm run cli:build && vite build && npm run release:prepare && electron-builder --config electron-builder.config.cjs",
     "cli:build": "tsc -p cli/tsconfig.json",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "release:prepare": "node scripts/prepare-release.cjs",
+    "release:test": "node --test scripts/release-settings.test.cjs"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.2.8",
@@ -40,6 +42,8 @@
     "eslint": "^8.57.0",
     "eslint-plugin-react-hooks": "^4.6.0",
     "eslint-plugin-react-refresh": "^0.4.5",
+    "json5": "2.2.3",
+    "pngjs": "7.0.0",
     "tailwindcss": "^4.3.0",
     "typescript": "^5.2.2",
     "vite": "^5.1.6",

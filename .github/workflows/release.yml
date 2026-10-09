@@ -1,6 +1,7 @@
 # Builds Terminus for Windows, macOS and Linux and publishes it per channel.
 #
-#   PR -> staging | main   build all platforms to validate; installers are kept as run artifacts only
+#   PR -> staging         canary identity + prerelease version; artifacts only
+#   PR staging -> main    stable identity + exact stable version; artifacts only
 #   push staging           canary: GitHub pre-release vX.Y.Z-canary.N  + Cloudflare R2 <bucket>/canary/
 #   push main              stable: GitHub release vX.Y.Z               + Cloudflare R2 <bucket>/stable/
 #
@@ -50,35 +51,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base=$(node -p "require('./package.json').version")
+          node scripts/resolve-release.cjs
           branch="${GITHUB_BASE_REF:-${GITHUB_REF_NAME}}"
-
-          if [ "$branch" = "main" ]; then channel=stable; else channel=canary; fi
-
-          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-            version="${base}-pr.${{ github.event.pull_request.number }}.${GITHUB_RUN_ATTEMPT}"
-            publish=false
-          elif [ "$branch" != "staging" ] && [ "$branch" != "main" ]; then
-            # Manual runs on other branches only validate the build.
-            version="${base}-dev.${GITHUB_RUN_NUMBER}"
-            publish=false
-          elif [ "$channel" = "canary" ]; then
-            # run_number only grows, so every canary is newer than the previous one.
-            version="${base}-canary.${GITHUB_RUN_NUMBER}"
-            publish=true
-          else
-            version="${base}"
-            publish=true
+          if [ "$GITHUB_EVENT_NAME" != "pull_request" ] && [ "$branch" = "main" ]; then
+            version=$(node -p "require('./package.json').version")
             if git rev-parse -q --verify "refs/tags/v${version}" >/dev/null; then
-              echo "::error::Tag v${version} already exists. Bump \"version\" in package.json before merging to main."
+              echo "::error::Tag v${version} already exists. Bump package.json before merging to main."
               exit 1
             fi
           fi
-
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
-          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
-          echo "### ${channel} ${version} (publish: ${publish})" >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: Build ${{ matrix.name }}
@@ -100,8 +81,9 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       CHANNEL: ${{ needs.version.outputs.channel }}
+      TERMINUS_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
       # The public URL is not a secret; PR builds fall back to a placeholder feed.
-      UPDATE_URL: ${{ vars.R2_PUBLIC_URL || 'https://updates.terminus.invalid' }}
+      TERMINUS_UPDATE_URL: ${{ vars.R2_PUBLIC_URL || 'https://updates.terminus.invalid' }}
       # No Apple certificate yet: build unsigned instead of failing on identity lookup.
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
@@ -119,6 +101,12 @@ jobs:
         shell: bash
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
 
+      - name: Test release configuration
+        run: npm run release:test
+
+      - name: Prepare channel icons
+        run: npm run release:prepare
+
       - name: Type check
         run: npx tsc
 
@@ -131,9 +119,8 @@ jobs:
         shell: bash
         run: >
           npx electron-builder ${{ matrix.target }}
+          --config electron-builder.config.cjs
           --publish never
-          -c.publish.provider=generic
-          -c.publish.url="${UPDATE_URL%/}/${CHANNEL}"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -152,7 +139,7 @@ jobs:
   publish:
     name: Publish ${{ needs.version.outputs.channel }}
     needs: [version, build]
-    if: needs.version.outputs.publish == 'true'
+    if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main') && needs.version.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     environment: CLOUDFLARE_R2
     permissions:
