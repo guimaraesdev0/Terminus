@@ -64,7 +64,11 @@ export class SettingsStore {
         : current.behavior,
       speech: patch.speech
         ? this.parseSpeechPatch(patch.speech, current.speech)
-        : current.speech
+        : current.speech,
+      language: patch.language || current.language || 'en',
+      hotkeys: patch.hotkeys
+        ? { ...current.hotkeys, ...patch.hotkeys }
+        : current.hotkeys
     };
     const parsed = AppSettingsSchema.parse(next);
     await this.write(parsed);
@@ -115,6 +119,7 @@ export class SettingsStore {
 
     return AppSettingsSchema.parse({
       schemaVersion: 1,
+      language: record.language === 'pt-BR' || record.language === 'en' ? record.language : DEFAULT_APP_SETTINGS.language,
       onboarding: onboarding.success ? onboarding.data : DEFAULT_APP_SETTINGS.onboarding,
       notifications: {
         ...DEFAULT_APP_SETTINGS.notifications,
@@ -127,6 +132,12 @@ export class SettingsStore {
       speech: {
         ...DEFAULT_SPEECH_SETTINGS,
         ...(speech.success ? speech.data : {})
+      },
+      hotkeys: {
+        ...DEFAULT_APP_SETTINGS.hotkeys,
+        ...(typeof record.hotkeys === 'object' && record.hotkeys !== null
+          ? (record.hotkeys as Record<string, string>)
+          : {})
       }
     });
   }

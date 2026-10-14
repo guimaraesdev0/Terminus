@@ -18,6 +18,7 @@ import { SettingsStore } from './services/settings-store'
 import { NotificationService } from './services/notifications'
 import { AgentProfileStore } from './services/agent-profile-store'
 import { buildAgentLaunch } from './services/agent-launch'
+import { tokenUsageService } from './services/token-usage-service'
 import { AGENT_PROVIDER_OPTIONS, AgentProviderSchema, type AgentProvider } from '../src/domain/runtime'
 import { AgentProfileSnapshotSchema, type AgentProfileSnapshot } from '../src/domain/agentProfiles'
 import { whisperService } from './services/whisper-service'
@@ -43,6 +44,47 @@ protocol.registerSchemesAsPrivileged([{ scheme: 'terminus', privileges: { standa
 
 const activeShells = new Map<string, any>()
 const shellBuffers = new Map<string, string>()
+const shellPendingBuffers = new Map<string, string[]>()
+let shellFlushTimer: NodeJS.Timeout | null = null
+
+const flushShellBuffers = () => {
+  if (shellFlushTimer) {
+    clearTimeout(shellFlushTimer)
+    shellFlushTimer = null
+  }
+  if (shellPendingBuffers.size === 0) return
+
+  for (const [id, chunks] of shellPendingBuffers) {
+    if (!chunks.length) continue
+    const combined = chunks.join('')
+    chunks.length = 0
+
+    const current = shellBuffers.get(id) || ''
+    const next = (current + combined).slice(-MAX_SHELL_BUFFER)
+    shellBuffers.set(id, next)
+
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('shell-data', {
+        id,
+        text: combined
+      })
+    }
+  }
+}
+
+const queueShellData = (id: string, data: string) => {
+  let pending = shellPendingBuffers.get(id)
+  if (!pending) {
+    pending = []
+    shellPendingBuffers.set(id, pending)
+  }
+  pending.push(data)
+
+  if (!shellFlushTimer) {
+    shellFlushTimer = setTimeout(flushShellBuffers, 12)
+  }
+}
+
 const shellSessionProjectPaths = new Map<string, string>()
 const shellDimensions = new Map<string, { cols: number; rows: number }>()
 const shellAgentConfigurations = new Map<string, ShellAgentConfiguration>()
@@ -212,7 +254,7 @@ const buildMissionDispatchPrompt = (mission: Mission) => [
   'Update task status with evidence, submit a final mission report, and transition the mission only when every acceptance criterion is satisfied.'
 ].join(' ')
 
-const DISCOVERABLE_PROVIDERS = new Set<AgentProvider>(['codex', 'opencode', 'gemini'])
+const DISCOVERABLE_PROVIDERS = new Set<AgentProvider>(['codex', 'opencode', 'gemini', 'antigravity'])
 const agentSessionWatchers = new Map<string, NodeJS.Timeout>()
 
 const stopAgentSessionWatch = (nodeId: string) => {
@@ -225,6 +267,7 @@ const recordAgentSession = (nodeId: string, sessionId: string) => {
   const configuration = shellAgentConfigurations.get(nodeId)
   if (configuration) shellAgentConfigurations.set(nodeId, { ...configuration, sessionId })
   win?.webContents.send('agent-session-discovered', { id: nodeId, sessionId })
+  tokenUsageService.updateNodeSession(nodeId, sessionId)
 }
 
 // Codex, OpenCode and Gemini pick their own session id, so it is discovered by
@@ -421,12 +464,7 @@ const createShellSession = ({
 
     ptyProcess.onData((data: string) => {
       if (activeShells.get(id) !== ptyProcess) return
-      const nextBuffer = ((shellBuffers.get(id) || '') + data).slice(-MAX_SHELL_BUFFER)
-      shellBuffers.set(id, nextBuffer)
-      win?.webContents.send('shell-data', {
-        id,
-        text: data
-      })
+      queueShellData(id, data)
     })
 
     ptyProcess.onExit(() => {
@@ -437,11 +475,14 @@ const createShellSession = ({
       // session or revoke its scoped token (which would freeze terminal input
       // and break the agent's CLI access).
       if (activeShells.get(id) !== ptyProcess) return
+      flushShellBuffers()
+      shellPendingBuffers.delete(id)
       win?.webContents.send('shell-exit', { id })
       activeShells.delete(id)
       shellAgentConfigurations.delete(id)
       clearMissionDispatchesForNode(id)
       scopedSessionAuthority.revokeNode(id)
+      tokenUsageService.updateNodeStatus(id, 'stopped')
     })
 
     return { success: true }
@@ -481,7 +522,7 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
 
     const profile = configuration.profileSnapshot
       ? AgentProfileSnapshotSchema.parse(configuration.profileSnapshot)
-      : configuration.profileId ? AgentProfileSnapshotSchema.parse(await agentProfileStore.get(configuration.profileId)) : undefined
+      : configuration.profileId ? AgentProfileSnapshotSchema.parse(await agentProfileStore.get(configuration.profileId, projectPath)) : undefined
     if (configuration.profileId && profile?.id !== configuration.profileId) throw new Error('Agent profile does not match the saved snapshot.')
     const launch = await buildAgentLaunch({ provider, baseCommand, role, nodeId: id, projectPath,
       harnessDir: getHarnessDir(), skillPath: getHarnessSkillPath(), profile,
@@ -500,6 +541,17 @@ const configureShellAgent = async (configuration: ShellAgentConfiguration) => {
 
     shellAgentConfigurations.set(id, { ...configuration, profileId: profile?.id, profileSnapshot: profile, sessionId: launch.sessionId, resume: false })
     if (!launch.sessionId) watchAgentSession(id, provider, projectPath)
+
+    tokenUsageService.registerNode({
+      nodeId: id,
+      nodeName: profile?.name || (role === 'orchestrator' ? 'Orchestrator' : role === 'worker' ? 'Worker' : id),
+      role,
+      provider,
+      projectPath,
+      command: launch.command,
+      sessionId: launch.sessionId || undefined,
+      status: 'running'
+    })
 
     if (activeMission?.status === 'running') {
       const dispatchKey = missionDispatchKey(projectPath, activeMission.id, id)
@@ -561,16 +613,27 @@ const resizeShellSession = ({ id, cols, rows }: { id: string; cols: number; rows
   }
 }
 
-const getShellBufferSnapshot = (id: string) => ({
-  success: true,
-  text: shellBuffers.get(id) || ''
-})
+const getShellBufferSnapshot = (id: string) => {
+  const pending = shellPendingBuffers.get(id)
+  if (pending && pending.length > 0) {
+    const combined = pending.join('')
+    pending.length = 0
+    const current = shellBuffers.get(id) || ''
+    shellBuffers.set(id, (current + combined).slice(-MAX_SHELL_BUFFER))
+  }
+  return {
+    success: true,
+    text: shellBuffers.get(id) || ''
+  }
+}
 
 const killShellSession = (id: string) => {
   stopAgentSessionWatch(id)
   scopedSessionAuthority.revokeNode(id)
   shellAgentConfigurations.delete(id)
   clearMissionDispatchesForNode(id)
+  tokenUsageService.updateNodeStatus(id, 'stopped')
+  shellPendingBuffers.delete(id)
   const ptyProcess = activeShells.get(id)
   if (ptyProcess) {
     try {
@@ -664,10 +727,10 @@ const getConnectedPanelIds = (session: ScopedRuntimeSession) => {
   const connections = Array.isArray(runtimeSession?.connections) ? runtimeSession.connections : []
   return new Set<string>(connections
     .filter((connection: any) => (
-      connection.fromId === session.orchestratorNodeId &&
-      connection.toId !== session.orchestratorNodeId
+      (connection.fromId === session.orchestratorNodeId && connection.toId !== session.orchestratorNodeId) ||
+      (connection.toId === session.orchestratorNodeId && connection.fromId !== session.orchestratorNodeId)
     ))
-    .map((connection: any) => connection.toId))
+    .map((connection: any) => (connection.fromId === session.orchestratorNodeId ? connection.toId : connection.fromId)))
 }
 
 const assertConnectedPanelAccess = (
@@ -690,6 +753,17 @@ const requireBrowserPanelAccess = (
   const access = assertConnectedPanelAccess(context, panelId)
   if (access.panel.type !== 'chromium') {
     throw new Error(`Panel is not a browser: ${panelId}`)
+  }
+  return access
+}
+
+const requireNotepadPanelAccess = (
+  context: RuntimeBridgeRequestContext,
+  panelId: string
+) => {
+  const access = assertConnectedPanelAccess(context, panelId)
+  if (access.panel.type !== 'notepad') {
+    throw new Error(`Panel is not a notepad: ${panelId}`)
   }
   return access
 }
@@ -1031,7 +1105,13 @@ const handleRuntimeBridgeAction = async (
 
   if (action === 'agent-profile-list' || action === 'agent-profile-get') {
     requireScopedContext(context)
-    return action === 'agent-profile-list' ? agentProfileStore.list() : agentProfileStore.get(String(payload.profileId || ''))
+    const projectPath = resolveBridgeProjectPath(
+      context,
+      typeof payload.projectPath === 'string' ? payload.projectPath : null
+    )
+    return action === 'agent-profile-list'
+      ? agentProfileStore.list(projectPath)
+      : agentProfileStore.get(String(payload.profileId || ''), projectPath)
   }
 
   if (action === 'create-terminal') {
@@ -1047,7 +1127,8 @@ const handleRuntimeBridgeAction = async (
     const role = payload.role === undefined ? 'shell' : payload.role as AgentRuntimeRole
     if (!AGENT_RUNTIME_ROLES.includes(role)) throw new Error('Unsupported terminal role.')
     if (role === 'orchestrator' && scopedSession.role !== 'orchestrator') throw new RuntimeBridgeAuthorizationError('Only orchestrators can create another orchestrator.')
-    const provider = (payload.provider || 'codex') as AgentProvider
+    const rawProvider = payload.provider === 'agy' ? 'antigravity' : payload.provider
+    const provider = (rawProvider || 'codex') as AgentProvider
     const profileId = typeof payload.profileId === 'string' ? payload.profileId : undefined
     if (role === 'shell' && profileId) throw new Error('Choose worker or orchestrator to use an agent profile.')
     const shellResult = role === 'shell' ? createShellSession({ id: panelId, cwd: projectPath, initialCommand, role })
@@ -1321,6 +1402,179 @@ const handleRuntimeBridgeAction = async (
     }
   }
 
+  if (action === 'notepad-list') {
+    const scopedSession = requireScopedContext(context)
+    const projectPath = resolveBridgeProjectPath(
+      context,
+      typeof payload.projectPath === 'string' ? payload.projectPath : null
+    )
+    const connectedPanelIds = getConnectedPanelIds(scopedSession)
+    const runtimeSession = runtimeSessionsMirror.get(projectPath)
+    const connections = Array.isArray(runtimeSession?.connections) ? runtimeSession.connections : []
+    const panels = listRuntimePanels(projectPath).filter((panel) => (
+      connectedPanelIds.has(panel.id) && panel.type === 'notepad'
+    ))
+
+    return {
+      orchestratorNodeId: scopedSession.orchestratorNodeId,
+      notepads: panels.map((panel) => {
+        const connectedNodes = connections
+          .filter((c: any) => (c.fromId === panel.id || c.toId === panel.id))
+          .map((c: any) => (c.fromId === panel.id ? c.toId : c.fromId))
+        return {
+          id: panel.id,
+          name: panel.name,
+          title: panel.metadata?.notepad_title || panel.name,
+          content: panel.metadata?.notepad_content || '',
+          connectedNodes
+        }
+      })
+    }
+  }
+
+  if (action === 'notepad-read') {
+    const panelId = String(payload.panelId || '')
+    if (!panelId) throw new Error('panelId is required.')
+    const { panel } = requireNotepadPanelAccess(context, panelId)
+    const content = panel.metadata?.notepad_content || ''
+    const title = panel.metadata?.notepad_title || panel.name
+    const tail = typeof payload.tail === 'number' ? payload.tail : undefined
+    let outputContent = content
+    if (tail !== undefined && tail > 0) {
+      const lines = content.split('\n')
+      outputContent = lines.slice(-tail).join('\n')
+    }
+    return {
+      id: panel.id,
+      title,
+      content: outputContent,
+      totalLines: content ? content.split('\n').length : 0
+    }
+  }
+
+  if (action === 'notepad-write') {
+    const panelId = String(payload.panelId || '')
+    if (!panelId) throw new Error('panelId is required.')
+    const { session, panel } = requireNotepadPanelAccess(context, panelId)
+    const content = typeof payload.content === 'string' ? payload.content : ''
+    await sendRuntimeCommand('update-notepad-panel', {
+      projectPath: session.projectPath,
+      panelId,
+      content
+    })
+    return {
+      ok: true,
+      panelId,
+      title: panel.metadata?.notepad_title || panel.name,
+      length: content.length
+    }
+  }
+
+  if (action === 'notepad-append') {
+    const panelId = String(payload.panelId || '')
+    if (!panelId) throw new Error('panelId is required.')
+    const { session, panel } = requireNotepadPanelAccess(context, panelId)
+    const toAppend = typeof payload.content === 'string' ? payload.content : ''
+    const currentContent = panel.metadata?.notepad_content || ''
+    const newContent = currentContent + toAppend
+    await sendRuntimeCommand('update-notepad-panel', {
+      projectPath: session.projectPath,
+      panelId,
+      content: newContent
+    })
+    return {
+      ok: true,
+      panelId,
+      title: panel.metadata?.notepad_title || panel.name,
+      length: newContent.length
+    }
+  }
+
+  if (action === 'notepad-create') {
+    const scopedSession = requireScopedContext(context)
+    const projectPath = resolveBridgeProjectPath(
+      context,
+      typeof payload.projectPath === 'string' ? payload.projectPath : null
+    )
+    const panelId = `notepad-${Math.random().toString(36).slice(2, 8)}`
+    const name = typeof payload.name === 'string' ? payload.name : undefined
+    const content = typeof payload.content === 'string' ? payload.content : ''
+
+    const result = await sendRuntimeCommand('create-notepad-panel', {
+      projectPath,
+      panelId,
+      name,
+      content,
+      orchestratorNodeId: scopedSession.orchestratorNodeId
+    })
+
+    return {
+      panelId,
+      ...(result && typeof result === 'object' ? result : {})
+    }
+  }
+
+  if (action === 'notepad-update') {
+    const panelId = String(payload.panelId || '')
+    if (!panelId) throw new Error('panelId is required.')
+    const { session } = requireNotepadPanelAccess(context, panelId)
+    const name = typeof payload.name === 'string' ? payload.name : undefined
+    const content = typeof payload.content === 'string' ? payload.content : undefined
+    await sendRuntimeCommand('update-notepad-panel', {
+      projectPath: session.projectPath,
+      panelId,
+      title: name,
+      content
+    })
+    return { ok: true, panelId }
+  }
+
+  if (action === 'notepad-connect') {
+    const scopedSession = requireScopedContext(context)
+    const projectPath = resolveBridgeProjectPath(
+      context,
+      typeof payload.projectPath === 'string' ? payload.projectPath : null
+    )
+    const notepadId = String(payload.notepadId || '')
+    if (!notepadId) throw new Error('notepadId is required.')
+    const targetNodeId = String(payload.targetNodeId || scopedSession.orchestratorNodeId)
+    if (!targetNodeId) throw new Error('targetNodeId is required.')
+
+    if (targetNodeId !== scopedSession.orchestratorNodeId && scopedSession.role !== 'orchestrator') {
+      throw new RuntimeBridgeAuthorizationError('Only orchestrators can connect notepads to other nodes.')
+    }
+
+    await sendRuntimeCommand('connect-nodes', {
+      projectPath,
+      fromId: targetNodeId,
+      toId: notepadId
+    })
+    return { ok: true, fromId: targetNodeId, toId: notepadId }
+  }
+
+  if (action === 'notepad-disconnect') {
+    const scopedSession = requireScopedContext(context)
+    const projectPath = resolveBridgeProjectPath(
+      context,
+      typeof payload.projectPath === 'string' ? payload.projectPath : null
+    )
+    const notepadId = String(payload.notepadId || '')
+    if (!notepadId) throw new Error('notepadId is required.')
+    const targetNodeId = String(payload.targetNodeId || scopedSession.orchestratorNodeId)
+    if (!targetNodeId) throw new Error('targetNodeId is required.')
+
+    if (targetNodeId !== scopedSession.orchestratorNodeId && scopedSession.role !== 'orchestrator') {
+      throw new RuntimeBridgeAuthorizationError('Only orchestrators can disconnect notepads from other nodes.')
+    }
+
+    await sendRuntimeCommand('disconnect-nodes', {
+      projectPath,
+      fromId: targetNodeId,
+      toId: notepadId
+    })
+    return { ok: true, fromId: targetNodeId, toId: notepadId }
+  }
+
   if (action === 'mission-list') {
     requireOrchestratorContext(context)
     const projectPath = resolveBridgeProjectPath(context, typeof payload.projectPath === 'string' ? payload.projectPath : null)
@@ -1506,6 +1760,12 @@ function createWindow() {
     },
   })
 
+  tokenUsageService.setOnUpdateCallback((usage) => {
+    if (win && !win.isDestroyed()) {
+      win.webContents.send('project-token-usage-updated', usage)
+    }
+  })
+
   win.on('close', (event) => {
     if (!isQuitting && minimizeToClose) {
       event.preventDefault()
@@ -1542,6 +1802,14 @@ function createWindow() {
       appName: buildIdentity.productName,
       releaseChannel: buildIdentity.channel
     }
+  })
+
+  ipcMain.handle('open-external-url', async (_event, url: string) => {
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+      await shell.openExternal(url)
+      return { success: true }
+    }
+    return { success: false, error: 'Invalid URL' }
   })
 
   ipcMain.handle('get-memory-usage', () => {
@@ -1646,17 +1914,17 @@ function setupThemeHandler() {
 
   if (!fs.existsSync(themePath)) {
     const defaultTheme = {
-      name: 'OLED',
+      name: 'Dark',
       colors: {
-        bg: '#000000',
-        panel: '#050505',
-        line: '#1a1a1a',
-        'line-2': '#262626',
-        'line-soft': '#111111',
+        bg: '#181818',
+        panel: '#1e1e1e',
+        line: '#2b2b2b',
+        'line-2': '#383838',
+        'line-soft': '#242424',
         fg: '#e6e6e6',
         'fg-mid': '#8a8a8a',
         'fg-dim': '#555555',
-        'fg-faint': '#2f2f2f',
+        'fg-faint': '#333333',
         accent: '#a78bfa',
         'accent-dim': 'rgba(167, 139, 250, 0.55)',
         'accent-ghost': 'rgba(167, 139, 250, 0.12)',
@@ -1668,7 +1936,7 @@ function setupThemeHandler() {
         mono: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
       },
       settings: {
-        dotGrid: true
+        dotGrid: false
       },
       terminal: {
         fontFamily: '"JetBrains Mono", "MesloLGS NF", "Fira Code", ui-monospace, SFMono-Regular, monospace',
@@ -1908,9 +2176,18 @@ function setupShellHandlers() {
   const requireProfileRenderer = (event: Electron.IpcMainInvokeEvent) => {
     if (event.sender !== win?.webContents) throw new Error('Agent profiles are only available to the app.')
   }
-  ipcMain.handle('agents:list', (event) => { requireProfileRenderer(event); return agentProfileStore.list() })
-  ipcMain.handle('agents:save', (event, { input, id, revision }) => { requireProfileRenderer(event); return agentProfileStore.save(input, id, revision) })
-  ipcMain.handle('agents:delete', (event, { id, revision }) => { requireProfileRenderer(event); return agentProfileStore.remove(id, revision) })
+  ipcMain.handle('agents:list', (event, payload?: { projectPath?: string | null }) => {
+    requireProfileRenderer(event)
+    return agentProfileStore.list(payload?.projectPath)
+  })
+  ipcMain.handle('agents:save', (event, { input, id, revision, projectPath }: { input: unknown; id?: string; revision?: number; projectPath?: string | null }) => {
+    requireProfileRenderer(event)
+    return agentProfileStore.save(input, id, revision, projectPath)
+  })
+  ipcMain.handle('agents:delete', (event, { id, revision, projectPath }: { id: string; revision: number; projectPath?: string | null }) => {
+    requireProfileRenderer(event)
+    return agentProfileStore.remove(id, revision, projectPath)
+  })
   const requireOnboardingRenderer = (event: Electron.IpcMainInvokeEvent) => {
     if (event.sender !== win?.webContents) throw new Error('The onboarding terminal is only available to the app.')
   }
@@ -1982,7 +2259,10 @@ function setupRuntimeBridgeHandlers() {
   ipcMain.handle('load-runtime-session', async (_event, projectPath: string) => {
     try {
       const session = await runtimeSessionStore.load(projectPath)
-      if (session) runtimeSessionsMirror.set(projectPath, session)
+      if (session) {
+        runtimeSessionsMirror.set(projectPath, session)
+        tokenUsageService.registerPanelsFromSession(projectPath, session)
+      }
       return { success: true, session }
     } catch (error) {
       return { success: false, error: error instanceof Error ? error.message : String(error) }
@@ -1996,6 +2276,7 @@ function setupRuntimeBridgeHandlers() {
       for (const [projectPath, session] of Object.entries(sessions)) {
         runtimeSessionsMirror.set(projectPath, session)
         runtimeSessionStore.scheduleSave(projectPath, session)
+        tokenUsageService.registerPanelsFromSession(projectPath, session)
       }
     }
 
@@ -2004,6 +2285,18 @@ function setupRuntimeBridgeHandlers() {
 
   // Kept for renderer compatibility: terminals carry their own project context.
   ipcMain.handle('sync-active-project', () => ({ success: true }))
+
+  ipcMain.handle('get-project-token-usage', async (_event, projectPath: string) => {
+    if (!projectPath) return null
+    const session = runtimeSessionsMirror.get(projectPath) || await runtimeSessionStore.load(projectPath).catch(() => null)
+    if (session) tokenUsageService.registerPanelsFromSession(projectPath, session)
+    return tokenUsageService.getProjectUsage(projectPath)
+  })
+
+  ipcMain.handle('reset-project-token-usage', (_event, projectPath: string) => {
+    if (!projectPath) return null
+    return tokenUsageService.resetProjectUsage(projectPath)
+  })
 
   ipcMain.on('runtime-command-response', (_event, payload) => {
     const requestId = payload?.requestId

@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import App from './App.tsx'
 import './index.css'
 import { applyTheme, loadTheme } from './theme/Default.ts'
+import { I18nProvider } from './i18n'
 
 async function bootstrap() {
   // Load local theme via IPC (or fallback to default)
@@ -22,7 +23,9 @@ async function bootstrap() {
 
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-      <App />
+      <I18nProvider>
+        <App />
+      </I18nProvider>
     </React.StrictMode>,
   )
 }

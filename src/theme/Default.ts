@@ -49,6 +49,32 @@ export const DefaultTheme: Theme = {
   },
   fonts: {
     mono: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+  },
+  settings: {
+    dotGrid: false
+  }
+};
+
+export const DarkTheme: Theme = {
+  ...DefaultTheme,
+  name: 'Dark',
+  colors: {
+    ...DefaultTheme.colors,
+    bg: '#181818',
+    panel: '#1e1e1e',
+    line: '#2b2b2b',
+    'line-2': '#383838',
+    'line-soft': '#242424',
+    fg: '#e6e6e6',
+    'fg-mid': '#8a8a8a',
+    'fg-dim': '#555555',
+    'fg-faint': '#333333',
+    accent: '#a78bfa',
+    'accent-dim': 'rgba(167, 139, 250, 0.55)',
+    'accent-ghost': 'rgba(167, 139, 250, 0.12)',
+    ok: '#6ee7b7',
+    warn: '#fcd34d',
+    err: '#fda4af',
   }
 };
 
@@ -101,7 +127,7 @@ export async function loadTheme(): Promise<Theme> {
   } catch (err) {
     console.warn('Failed to load local theme via IPC, using default.', err);
   }
-  return DefaultTheme;
+  return DarkTheme;
 }
 
 export async function saveTheme(theme: Theme): Promise<void> {
@@ -128,8 +154,8 @@ export function applyTheme(theme: Theme) {
     root.style.setProperty(`--theme-${key}`, value);
   });
 
-  // Apply dot grid setting
-  if (theme.settings?.dotGrid !== false) {
+  // Apply dot grid setting (off by default)
+  if (theme.settings?.dotGrid === true) {
     const dotColor = isWhiteTheme ? 'rgba(17, 24, 39, 0.12)' : 'rgba(255, 255, 255, 0.105)';
     root.style.setProperty('--theme-bg-dots', `radial-gradient(circle, ${dotColor} 1.05px, transparent 1.42px) 0 0 / 22px 22px, var(--theme-bg)`);
   } else {

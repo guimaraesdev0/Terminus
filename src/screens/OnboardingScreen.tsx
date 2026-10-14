@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Titlebar } from '../components/layout/Titlebar';
 import { AsciiLogo } from '../components/ui/AsciiLogo';
-import { DefaultTheme, WhiteTheme, applyTheme, loadTheme, hexToRgba, type Theme } from '../theme/Default';
+import { DefaultTheme, DarkTheme, WhiteTheme, applyTheme, loadTheme, hexToRgba, type Theme } from '../theme/Default';
 import { THEME_ACCENT_COLORS, DEFAULT_TERMINAL_FONT_FAMILY, MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE } from '../theme/preferences';
 import { Select } from '../components/ui/Select';
 import { TerminalPreview } from '../components/ui/TerminalPreview';
 import { finishOnboarding, type OnboardingInfo } from '../utils/onboardingService';
+import { useI18n, USFlag, BrazilFlag } from '../i18n';
 import './onboarding.css';
 
 interface Props {
@@ -15,9 +16,8 @@ interface Props {
   onFinish: () => void;
 }
 
-const STEPS = ['Welcome', 'Appearance', 'Terminal', 'Get started'];
-
 export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) {
+  const { locale, setLocale, t } = useI18n();
   const [step, setStep] = useState(0);
   const [theme, setTheme] = useState<Theme | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,7 +34,7 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
       if (active) {
         setTheme(value);
         originalThemeRef.current = value;
-        setAccentChosen(value.colors.accent !== (value.name === 'White' ? WhiteTheme.colors.accent : DefaultTheme.colors.accent));
+        setAccentChosen(value.colors.accent !== (value.name === 'White' ? WhiteTheme.colors.accent : value.name === 'Dark' ? DarkTheme.colors.accent : DefaultTheme.colors.accent));
       }
     });
     return () => { active = false; };
@@ -53,7 +53,7 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
   const previewTheme = (preset: Theme) => {
     const next = { ...preset,
       colors: accentChosen && theme ? { ...preset.colors, accent: theme.colors.accent, 'accent-dim': theme.colors['accent-dim'], 'accent-ghost': theme.colors['accent-ghost'] } : preset.colors,
-      fonts: theme?.fonts || preset.fonts, settings: { ...theme?.settings, dotGrid: theme?.settings?.dotGrid ?? true }, terminal: theme?.terminal };
+      fonts: theme?.fonts || preset.fonts, settings: { ...theme?.settings, dotGrid: theme?.settings?.dotGrid ?? false }, terminal: theme?.terminal };
     setTheme(next); applyTheme(next); setError(null);
   };
   const previewAccent = (color: string) => {
@@ -82,22 +82,29 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
     catch (err) { setError(err instanceof Error ? err.message : 'Could not save your setup. Please try again.'); setBusy(false); }
   };
   const ready = Boolean(info && theme && !loadError);
+  const steps = [
+    t('onboarding.stepWelcome'),
+    t('onboarding.stepAppearance'),
+    t('onboarding.stepTerminal'),
+    t('onboarding.stepGetStarted')
+  ];
+
   return (
     <div className="onboarding-screen">
       <Titlebar />
       <header className="onboarding-topbar">
-        <span className="onboarding-wordmark">TERMIN<span>US</span><small> / FIRST RUN</small></span>
-        <button type="button" className="onboarding-skip" disabled={!ready || busy} onClick={() => void finish('skipped')}>Skip setup <span aria-hidden="true">↗</span></button>
+        <span className="onboarding-wordmark">TERMIN<span>US</span><small> / {t('onboarding.firstRun')}</small></span>
+        <button type="button" className="onboarding-skip" disabled={!ready || busy} onClick={() => void finish('skipped')}>{t('onboarding.skipSetup')} <span aria-hidden="true">↗</span></button>
       </header>
       <main ref={mainRef} className="onboarding-main">
         <div className="onboarding-shell">
           {!ready ? <div className="onboarding-loading" role="status">
             <span className="onboarding-eyebrow">TERMINUS / SETUP</span>
             <h1>{loadError ? 'Could not load your preferences.' : 'Preparing your workspace…'}</h1>
-            {loadError && <><p>{loadError}</p><button type="button" className="onboarding-primary" onClick={onRetry}>Try again</button></>}
+            {loadError && <><p>{loadError}</p><button type="button" className="onboarding-primary" onClick={onRetry}>{t('common.retry')}</button></>}
           </div> : <>
             <nav className="onboarding-progress" aria-label="Setup progress">
-              {STEPS.map((label, index) => <button type="button" key={label} disabled={busy || index > step} aria-current={index === step ? 'step' : undefined} onClick={() => setStep(index)}>
+              {steps.map((label, index) => <button type="button" key={label} disabled={busy || index > step} aria-current={index === step ? 'step' : undefined} onClick={() => setStep(index)}>
                 <span className="onboarding-step-number">{index < step ? '✓' : `0${index + 1}`}</span><span>{label}</span>
               </button>)}
             </nav>
@@ -105,15 +112,52 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
               {step === 0 && <>
                 <div className="onboarding-ascii"><AsciiLogo /></div>
                 <div className="onboarding-intro">
-                  <span className="onboarding-eyebrow">A WORKSPACE FOR YOUR AGENTS</span>
-                  <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1}>Your workspace, connected.</h1>
-                  <p>Terminals, browsers and AI agents. One canvas to work in, with you in control.</p>
+                  <span className="onboarding-eyebrow">{t('onboarding.welcomeEyebrow')}</span>
+                  <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1}>{t('onboarding.welcomeTitle')}</h1>
+                  <p>{t('onboarding.welcomeSubtitle')}</p>
                 </div>
+
+                <div className="onboarding-language-section">
+                  <span className="onboarding-language-label">{t('onboarding.selectLanguage')}</span>
+                  <div className="onboarding-language-picker" role="radiogroup" aria-label={t('onboarding.selectLanguage')}>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={locale === 'en'}
+                      aria-pressed={locale === 'en'}
+                      className="onboarding-lang-btn"
+                      onClick={() => setLocale('en')}
+                    >
+                      <USFlag width={28} height={20} />
+                      <div className="onboarding-lang-info">
+                        <span className="onboarding-lang-title">English</span>
+                        <span className="onboarding-lang-sub">United States (Default)</span>
+                      </div>
+                      {locale === 'en' && <span className="onboarding-lang-check">✓</span>}
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={locale === 'pt-BR'}
+                      aria-pressed={locale === 'pt-BR'}
+                      className="onboarding-lang-btn"
+                      onClick={() => setLocale('pt-BR')}
+                    >
+                      <BrazilFlag width={28} height={20} />
+                      <div className="onboarding-lang-info">
+                        <span className="onboarding-lang-title">Português</span>
+                        <span className="onboarding-lang-sub">Brasil</span>
+                      </div>
+                      {locale === 'pt-BR' && <span className="onboarding-lang-check">✓</span>}
+                    </button>
+                  </div>
+                </div>
+
                 <div className="onboarding-guide">
                   {[
-                    ['01', 'Open a project', 'Choose a local folder. Terminus keeps its own state in AppData.'],
-                    ['02', 'Build your workspace', 'Add terminals and browsers. Run an agent CLI you already have installed.'],
-                    ['03', 'Connect and coordinate', 'Link nodes to let agents work together. Use missions to track tasks and results.']
+                    ['01', t('onboarding.guide1Title'), t('onboarding.guide1Desc')],
+                    ['02', t('onboarding.guide2Title'), t('onboarding.guide2Desc')],
+                    ['03', t('onboarding.guide3Title'), t('onboarding.guide3Desc')]
                   ].map(([number, title, description]) => <div key={number}><span>{number}</span><div><h2>{title}</h2><p>{description}</p></div></div>)}
                 </div>
               </>}
@@ -122,12 +166,12 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
                 <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1}>Choose your environment.</h1>
                 <p className="onboarding-description">Try a theme. The whole app previews your choice immediately.</p>
                 <div className="onboarding-themes" role="group" aria-label="Theme">
-                  {[DefaultTheme, WhiteTheme].map((preset) => <button type="button" key={preset.name} aria-pressed={theme?.name === preset.name} disabled={busy} className="onboarding-theme" onClick={() => previewTheme(preset)}>
+                  {[DarkTheme, DefaultTheme, WhiteTheme].map((preset) => <button type="button" key={preset.name} aria-pressed={theme?.name === preset.name} disabled={busy} className="onboarding-theme" onClick={() => previewTheme(preset)}>
                     <div className="onboarding-theme-preview" aria-hidden="true" style={{ '--preview-bg': preset.colors.bg, '--preview-panel': preset.colors.panel, '--preview-fg': preset.colors.fg, '--preview-line': preset.colors.line, '--preview-accent': theme && (accentChosen || theme.name === preset.name) ? theme.colors.accent : preset.colors.accent } as CSSProperties}>
                       <div className="onboarding-mini-top">TERMINUS <span>RUNTIME / PROJECTS</span></div>
                       <div className="onboarding-mini-canvas"><div><span>Terminal</span><pre>{'$ agent\n> Ready to build.\n_'} </pre></div><div><span>Browser</span><pre>{'┌──────────┐\n│ TERMINUS │\n└──────────┘'}</pre></div></div>
                     </div>
-                    <span className="onboarding-theme-caption"><span>{preset.name}<small>{preset.name === 'OLED' ? 'Deep blacks. Quiet contrast.' : 'Light surfaces. Clear detail.'}</small></span><span>{theme?.name === preset.name ? 'Selected ✓' : 'Preview →'}</span></span>
+                    <span className="onboarding-theme-caption"><span>{preset.name}<small>{preset.name === 'Dark' ? 'VS Code dark. Soft surfaces.' : preset.name === 'OLED' ? 'Deep blacks. Quiet contrast.' : 'Light surfaces. Clear detail.'}</small></span><span>{theme?.name === preset.name ? 'Selected ✓' : 'Preview →'}</span></span>
                   </button>)}
                 </div>
                 <div className="onboarding-accent-row">
@@ -137,11 +181,11 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
                     <label className="onboarding-custom-color"><input type="color" aria-label="Custom accent color" value={theme?.colors.accent || '#a78bfa'} disabled={busy} onChange={(event) => previewAccent(event.target.value)} /><span>Custom</span></label>
                   </div>
                 </div>
-                <label className="onboarding-dot-grid"><input type="checkbox" checked={theme?.settings?.dotGrid !== false} disabled={busy} onChange={(event) => {
+                <label className="onboarding-dot-grid"><input type="checkbox" checked={theme?.settings?.dotGrid === true} disabled={busy} onChange={(event) => {
                   if (!theme) return;
                   const next = { ...theme, settings: { ...theme.settings, dotGrid: event.target.checked } };
                   setTheme(next); applyTheme(next);
-                }} /><span>Show the canvas dot grid</span></label>
+                }} /><span>Show background dot grid</span></label>
                 <p className="onboarding-note">You can change the theme, accent color and terminal font later in Settings.</p>
               </>}
               {step === 2 && theme && <>
@@ -182,14 +226,14 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
         <div className="onboarding-navigation-inner">
             {error && <p role="alert" className="onboarding-error">{error}</p>}
             <footer className="onboarding-actions">
-              <span className="onboarding-note">{step === 1 || step === 2 ? 'Preview only. Applied when you finish setup.' : 'Your setup stays on this device.'}</span>
-              <div>{step > 0 && <button type="button" className="onboarding-secondary" disabled={busy} onClick={() => setStep(step - 1)}>Back</button>}
-                <button type="button" className="onboarding-primary" disabled={busy} onClick={() => step < STEPS.length - 1 ? setStep(step + 1) : void finish('completed')}>{busy ? 'Saving…' : step === STEPS.length - 1 ? 'Open Terminus' : 'Continue'} <span aria-hidden="true">→</span></button>
+              <span className="onboarding-note">{step === 1 || step === 2 ? t('onboarding.previewOnly') : t('onboarding.localGuarantee')}</span>
+              <div>{step > 0 && <button type="button" className="onboarding-secondary" disabled={busy} onClick={() => setStep(step - 1)}>{t('common.back')}</button>}
+                <button type="button" className="onboarding-primary" disabled={busy} onClick={() => step < steps.length - 1 ? setStep(step + 1) : void finish('completed')}>{busy ? t('onboarding.saving') : step === steps.length - 1 ? t('onboarding.openTerminus') : t('common.continue')} <span aria-hidden="true">→</span></button>
               </div>
             </footer>
         </div>
       </div>}
-      <footer className="onboarding-statusbar"><span>LOCAL WORKSPACE / FIRST-TIME SETUP</span><span>{ready ? `${step + 1} / ${STEPS.length}` : 'LOADING'}</span></footer>
+      <footer className="onboarding-statusbar"><span>{t('onboarding.localWorkspace')}</span><span>{ready ? `${step + 1} / ${steps.length}` : t('common.loading')}</span></footer>
     </div>
   );
 }

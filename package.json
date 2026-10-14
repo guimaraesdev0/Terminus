@@ -1,5 +1,5 @@
 {
-  "name": "terminus-agent",
+  "name": "terminus",
   "private": true,
   "version": "0.0.1",
   "type": "module",
@@ -25,6 +25,7 @@
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
     "react-grid-layout": "^2.2.3",
+    "react-markdown": "^10.1.0",
     "react-resizable": "^4.0.1",
     "tailwind-merge": "^3.6.0",
     "zod": "^3.25.76"

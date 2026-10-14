@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEFAULT_HOTKEYS } from './hotkeys';
 
 export const NotificationSettingsSchema = z.object({
   enabled: z.boolean(),
@@ -26,7 +27,6 @@ export const SpeechSettingsSchema = z.object({
   provider: SpeechProviderSchema,
   modelSize: SpeechModelSizeSchema
 });
-
 export const OnboardingSettingsSchema = z.object({
   status: z.enum(['pending', 'completed', 'skipped']),
   firstSeenAt: z.string().datetime().nullable(),
@@ -35,12 +35,21 @@ export const OnboardingSettingsSchema = z.object({
 export type OnboardingSettings = z.infer<typeof OnboardingSettingsSchema>;
 export const DEFAULT_ONBOARDING_SETTINGS: OnboardingSettings = { status: 'pending', firstSeenAt: null, finishedAt: null };
 
+export const HotkeySettingsSchema = z.record(z.string(), z.string());
+export type HotkeySettings = z.infer<typeof HotkeySettingsSchema>;
+
+export const SupportedLocaleSchema = z.enum(['en', 'pt-BR']);
+export type SupportedLocale = z.infer<typeof SupportedLocaleSchema>;
+export const DEFAULT_LOCALE: SupportedLocale = 'en';
+
 export const AppSettingsSchema = z.object({
   schemaVersion: z.literal(1),
+  language: SupportedLocaleSchema.default(DEFAULT_LOCALE),
   notifications: NotificationSettingsSchema,
   behavior: AppBehaviorSchema,
   speech: SpeechSettingsSchema,
-  onboarding: OnboardingSettingsSchema
+  onboarding: OnboardingSettingsSchema,
+  hotkeys: HotkeySettingsSchema.default(DEFAULT_HOTKEYS)
 });
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
@@ -64,10 +73,12 @@ export const DEFAULT_SPEECH_SETTINGS: SpeechSettings = {
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
   schemaVersion: 1,
+  language: DEFAULT_LOCALE,
   notifications: DEFAULT_NOTIFICATION_SETTINGS,
   behavior: DEFAULT_BEHAVIOR_SETTINGS,
   speech: DEFAULT_SPEECH_SETTINGS,
-  onboarding: DEFAULT_ONBOARDING_SETTINGS
+  onboarding: DEFAULT_ONBOARDING_SETTINGS,
+  hotkeys: DEFAULT_HOTKEYS
 };
 
 export const MISSION_NOTIFICATION_EVENTS = ['mission.completed', 'mission.failed'] as const;
@@ -89,8 +100,10 @@ export type SpeechSettings = z.infer<typeof SpeechSettingsSchema>;
 export type AppSettings = z.infer<typeof AppSettingsSchema>;
 export interface AppSettingsPatch {
   schemaVersion?: 1;
+  language?: SupportedLocale;
   notifications?: NotificationSettingsPatch;
   behavior?: Partial<AppBehavior>;
   speech?: Partial<SpeechSettings>;
   onboarding?: OnboardingSettings;
+  hotkeys?: Record<string, string>;
 }

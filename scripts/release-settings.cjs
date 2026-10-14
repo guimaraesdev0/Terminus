@@ -1,6 +1,6 @@
 const CHANNELS = {
-  stable: { channel: 'stable', productName: 'Terminus Agent', packageName: 'terminus-agent', appId: 'com.terminus.agent', executableName: 'Terminus Agent', iconFile: 'prod-icon.png', artifactPrefix: 'Terminus-Agent' },
-  canary: { channel: 'canary', productName: 'Terminus Agent Canary', packageName: 'terminus-agent-canary', appId: 'com.terminus.agent.canary', executableName: 'Terminus Agent Canary', iconFile: 'canary-icon.png', artifactPrefix: 'Terminus-Agent-Canary' }
+  stable: { channel: 'stable', productName: 'Terminus', packageName: 'terminus', appId: 'com.terminus.app', executableName: 'Terminus', iconFile: 'prod-icon.png', artifactPrefix: 'Terminus' },
+  canary: { channel: 'canary', productName: 'Terminus Canary', packageName: 'terminus-canary', appId: 'com.terminus.app.canary', executableName: 'Terminus Canary', iconFile: 'canary-icon.png', artifactPrefix: 'Terminus-Canary' }
 };
 
 function getChannel(channel = 'stable') {

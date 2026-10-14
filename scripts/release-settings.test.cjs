@@ -30,7 +30,7 @@ test('manual runs on dev are validation only; manual release branches retain the
 });
 test('channels cannot overwrite each other and stable identity stays compatible', () => {
   const stable = createReleaseConfig('stable'), canary = createReleaseConfig('canary');
-  assert.equal(stable.appId, 'com.terminus.agent'); assert.equal(stable.productName, 'Terminus Agent'); assert.equal(stable.extraMetadata.name, 'terminus-agent');
+  assert.equal(stable.appId, 'com.terminus.app'); assert.equal(stable.productName, 'Terminus'); assert.equal(stable.extraMetadata.name, 'terminus');
   for (const key of ['appId', 'productName', 'executableName']) assert.notEqual(stable[key], canary[key]);
   assert.notEqual(stable.extraMetadata.name, canary.extraMetadata.name);
   for (const platform of ['win', 'mac', 'linux']) { assert.notEqual(stable[platform].artifactName, canary[platform].artifactName); assert.notEqual(stable[platform].icon, canary[platform].icon); }

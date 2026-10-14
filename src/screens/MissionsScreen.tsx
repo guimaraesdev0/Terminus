@@ -4,6 +4,8 @@ import { Topbar } from '../components/layout/Topbar';
 import type { Mission, MissionPriority, MissionReport, MissionStatus } from '../domain/missions';
 import type { Project } from '../utils/projectService';
 import type { ScreenState } from '../App';
+import { formatTokenCount } from '../domain/usage';
+import { useI18n } from '../i18n';
 import {
   createMission,
   deleteMission,
@@ -18,6 +20,7 @@ interface MissionsScreenProps {
   project: Project;
   onNavigate: (screen: ScreenState, project?: Project) => void;
   totalPanelsCount?: number;
+  totalTokens?: number;
   onCloseProject?: () => void;
 }
 
@@ -46,8 +49,10 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
   project,
   onNavigate,
   totalPanelsCount = 0,
+  totalTokens = 0,
   onCloseProject
 }) => {
+  const { t } = useI18n();
   const [missions, setMissions] = useState<Mission[]>([]);
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   const [activeMissionId, setActiveMissionId] = useState<string | null>(null);
@@ -191,11 +196,11 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
   };
 
   const primaryTransition = selectedMission?.status === 'ready'
-    ? { label: 'START', status: 'running' as const }
+    ? { label: t('missions.actions.start'), status: 'running' as const }
     : selectedMission?.status === 'running'
-      ? { label: 'PAUSE', status: 'paused' as const }
+      ? { label: t('missions.actions.pause'), status: 'paused' as const }
       : selectedMission && ['paused', 'blocked', 'failed'].includes(selectedMission.status)
-        ? { label: 'RESUME', status: 'running' as const }
+        ? { label: t('missions.actions.resume'), status: 'running' as const }
         : null;
 
   return (
@@ -213,16 +218,16 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
       <div className="flex-1 min-h-0 flex px-[32px] pt-[32px] gap-[48px] overflow-hidden">
         <aside className="w-[300px] shrink-0 flex flex-col overflow-hidden pb-[32px]">
           <div className="flex justify-between items-end border-b border-line pb-2 mb-4 text-[10px] uppercase">
-            <span className="text-fg-dim font-medium">Missions</span>
+            <span className="text-fg-dim font-medium">{t('missions.title')}</span>
             <span className="text-fg-mid font-mono">{missions.length.toString().padStart(2, '0')}</span>
           </div>
 
           <div className="flex-1 overflow-y-auto flex flex-col gap-2 pr-2">
             {loading ? (
-              <div className="text-[10px] text-fg-dim font-mono p-4 text-center border border-line">Loading missions...</div>
+              <div className="text-[10px] text-fg-dim font-mono p-4 text-center border border-line">{t('missions.loading')}</div>
             ) : missions.length === 0 ? (
               <div className="text-[10px] text-fg-dim font-mono p-4 text-center border border-dashed border-line">
-                No missions created.
+                {t('missions.noMissions')}
               </div>
             ) : missions.map((mission) => (
               <button
@@ -241,12 +246,12 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
               >
                 <div className="flex items-center justify-between gap-3 text-[10px] font-mono">
                   <span className={selectedMission?.id === mission.id ? 'text-accent' : 'text-fg'}>{mission.id}</span>
-                  {activeMissionId === mission.id && <span className="text-accent">ACTIVE</span>}
+                  {activeMissionId === mission.id && <span className="text-accent">{t('missions.activeBadge')}</span>}
                 </div>
                 <span className="text-[12px] font-medium text-fg truncate w-full">{mission.title}</span>
                 <div className="flex items-center justify-between gap-2 text-[9px] uppercase">
-                  <span className="text-fg-dim">{mission.priority}</span>
-                  <span className={`border px-1.5 py-0.5 ${statusTone[mission.status]}`}>{mission.status}</span>
+                  <span className="text-fg-dim">{t(`missions.priorities.${mission.priority}` as any)}</span>
+                  <span className={`border px-1.5 py-0.5 ${statusTone[mission.status]}`}>{t(`missions.statuses.${mission.status}` as any)}</span>
                 </div>
               </button>
             ))}
@@ -257,7 +262,7 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
             onClick={openCreate}
             className="mt-4 w-full bg-panel hover:bg-accent/10 border border-line hover:border-accent text-fg text-[10px] py-2 px-4 transition-colors uppercase"
           >
-            + New Mission
+            {t('missions.newMission')}
           </button>
         </aside>
 
@@ -270,17 +275,17 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
 
           {!selectedMission ? (
             <div className="h-full flex flex-col items-center justify-center pb-[64px] text-center gap-5">
-              <div className="text-fg-dim font-mono text-[9px] tracking-[0.25em] uppercase animate-pulse">// empty log</div>
-              <div className="text-accent text-[22px] font-medium tracking-[0.1em] uppercase font-mono">NO_MISSIONS_CONFIGURED</div>
+              <div className="text-fg-dim font-mono text-[9px] tracking-[0.25em] uppercase animate-pulse">{t('missions.emptyLog')}</div>
+              <div className="text-accent text-[22px] font-medium tracking-[0.1em] uppercase font-mono">{t('missions.emptyTitle')}</div>
               <p className="text-fg-mid font-mono text-[11px] max-w-[400px] leading-relaxed">
-                No missions are currently running on this project. Launch a mission to let the agent dispatcher write code, execute tasks and verify pipelines!
+                {t('missions.emptyDesc')}
               </p>
               <button
                 type="button"
                 onClick={openCreate}
                 className="mt-2 bg-accent text-panel hover:bg-accent/95 font-medium tracking-[0.1em] text-[10px] py-2 px-6 uppercase transition-all shadow-md cursor-pointer border-none"
               >
-                + Launch First Mission
+                {t('missions.launchFirst')}
               </button>
             </div>
           ) : (
@@ -290,23 +295,23 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
                   <div className="flex items-center gap-3 text-[10px] font-mono text-fg-dim mb-2">
                     <span>{selectedMission.id}</span>
                     <span>REV {selectedMission.revision}</span>
-                    <span>{selectedMission.priority.toUpperCase()}</span>
+                    <span>{t(`missions.priorities.${selectedMission.priority}` as any).toUpperCase()}</span>
                   </div>
                   <h1 className="text-[20px] font-medium text-fg m-0 break-words">{selectedMission.title}</h1>
                   <div className="mt-2 flex items-center gap-2 text-[9px] uppercase">
-                    <span className={`border px-2 py-1 ${statusTone[selectedMission.status]}`}>{selectedMission.status}</span>
-                    {activeMissionId === selectedMission.id && <span className="text-accent">Current orchestrator objective</span>}
+                    <span className={`border px-2 py-1 ${statusTone[selectedMission.status]}`}>{t(`missions.statuses.${selectedMission.status}` as any)}</span>
+                    {activeMissionId === selectedMission.id && <span className="text-accent">{t('missions.currentObjective')}</span>}
                   </div>
                 </div>
 
                 <div className="flex flex-wrap justify-end gap-2 shrink-0">
                   {activeMissionId !== selectedMission.id && (
                     <button type="button" disabled={busy} onClick={selectAsActive} className="border border-accent text-accent px-3 py-2 text-[9px] uppercase disabled:opacity-50">
-                      Set Active
+                      {t('missions.setActive')}
                     </button>
                   )}
                   <button type="button" disabled={busy} onClick={openEdit} className="border border-line text-fg px-3 py-2 text-[9px] uppercase disabled:opacity-50">
-                    Edit
+                    {t('missions.edit')}
                   </button>
                   {primaryTransition && (
                     <button type="button" disabled={busy} onClick={() => transition(primaryTransition.status)} className="bg-accent text-panel px-3 py-2 text-[9px] uppercase disabled:opacity-50">
@@ -315,29 +320,29 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
                   )}
                   {selectedMission.status === 'running' && (
                     <button type="button" disabled={busy} onClick={() => transition('completed')} className="border border-ok text-ok px-3 py-2 text-[9px] uppercase disabled:opacity-50">
-                      Complete
+                      {t('missions.complete')}
                     </button>
                   )}
                   {!['completed', 'cancelled'].includes(selectedMission.status) && (
                     <button type="button" disabled={busy} onClick={() => transition('cancelled')} className="border border-line text-fg-dim px-3 py-2 text-[9px] uppercase disabled:opacity-50">
-                      Cancel
+                      {t('missions.cancel')}
                     </button>
                   )}
                 </div>
               </header>
 
               <div className="border-b border-line pb-5">
-                <div className="text-[9px] uppercase text-fg-dim mb-2">Objective</div>
+                <div className="text-[9px] uppercase text-fg-dim mb-2">{t('missions.objective')}</div>
                 <div className="text-[12px] leading-relaxed text-fg-mid whitespace-pre-wrap">{selectedMission.objective}</div>
               </div>
 
               <div className="border-b border-line pb-5">
                 <div className="flex items-center justify-between mb-3">
-                  <div className="text-[9px] uppercase text-fg-dim">Acceptance Criteria</div>
+                  <div className="text-[9px] uppercase text-fg-dim">{t('missions.acceptanceCriteria')}</div>
                   <span className="text-[9px] text-fg-dim font-mono">{selectedMission.acceptanceCriteria.length}</span>
                 </div>
                 {selectedMission.acceptanceCriteria.length === 0 ? (
-                  <div className="text-[10px] text-fg-dim">No acceptance criteria defined.</div>
+                  <div className="text-[10px] text-fg-dim">{t('missions.noCriteria')}</div>
                 ) : (
                   <div className="flex flex-col gap-2">
                     {selectedMission.acceptanceCriteria.map((criterion, index) => (
@@ -352,11 +357,11 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
 
               <div className="border-b border-line pb-5">
                 <div className="flex items-center justify-between mb-3">
-                  <div className="text-[9px] uppercase text-fg-dim">Orchestrator Tasks</div>
+                  <div className="text-[9px] uppercase text-fg-dim">{t('missions.orchestratorTasks')}</div>
                   <span className="text-[9px] text-fg-dim font-mono">{selectedMission.tasks.length}</span>
                 </div>
                 {selectedMission.tasks.length === 0 ? (
-                  <div className="text-[10px] text-fg-dim">The orchestrator has not decomposed this mission yet.</div>
+                  <div className="text-[10px] text-fg-dim">{t('missions.noTasks')}</div>
                 ) : (
                   <div className="flex flex-col gap-2">
                     {selectedMission.tasks.map((task) => (
@@ -374,11 +379,11 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
 
               <div className="border-b border-line pb-5">
                 <div className="flex items-center justify-between mb-3">
-                  <div className="text-[9px] uppercase text-fg-dim">Orchestrator Reports</div>
+                  <div className="text-[9px] uppercase text-fg-dim">{t('missions.orchestratorReports')}</div>
                   <span className="text-[9px] text-fg-dim font-mono">{selectedMission.reports.length}</span>
                 </div>
                 {selectedMission.reports.length === 0 ? (
-                  <div className="text-[10px] text-fg-dim">No reports have been submitted for this mission yet.</div>
+                  <div className="text-[10px] text-fg-dim">{t('missions.noReports')}</div>
                 ) : (
                   <div className="flex flex-col gap-2">
                     {selectedMission.reports.map((report) => (
@@ -410,9 +415,9 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
               </div>
 
               <div className="text-[9px] text-fg-dim font-mono flex items-center gap-6">
-                <span>CREATED {new Date(selectedMission.createdAt).toLocaleString()}</span>
-                <span>UPDATED {new Date(selectedMission.updatedAt).toLocaleString()}</span>
-                <span>REPORTS {selectedMission.reports.length}</span>
+                <span>{t('missions.created')} {new Date(selectedMission.createdAt).toLocaleString()}</span>
+                <span>{t('missions.updated')} {new Date(selectedMission.updatedAt).toLocaleString()}</span>
+                <span>{t('missions.reportsCount')} {selectedMission.reports.length}</span>
               </div>
             </div>
           )}
@@ -423,40 +428,40 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
         <div className="absolute inset-0 bg-bg/85 flex items-center justify-center z-50 p-4">
           <form onSubmit={saveMission} className="w-full max-w-[560px] bg-panel border border-line flex flex-col overflow-hidden">
             <div className="h-[38px] border-b border-line flex items-center px-4 justify-between">
-              <span className="text-[10px] uppercase text-fg-dim">{modalMode === 'create' ? 'New Mission' : 'Edit Mission'}</span>
-              <button type="button" onClick={() => setModalMode(null)} className="text-fg-dim hover:text-fg text-[14px]">x</button>
+              <span className="text-[10px] uppercase text-fg-dim font-mono tracking-wider">{modalMode === 'create' ? t('missions.modalNewTitle') : t('missions.modalEditTitle')}</span>
+              <button type="button" onClick={() => setModalMode(null)} className="text-fg-dim hover:text-fg text-[14px] cursor-pointer">x</button>
             </div>
             <div className="p-5 flex flex-col gap-4 max-h-[72vh] overflow-y-auto">
               <label className="flex flex-col gap-1.5 text-[9px] uppercase text-fg-dim">
-                Title
-                <input autoFocus required value={formTitle} onChange={(event) => setFormTitle(event.target.value)} className="h-[34px] bg-bg border border-line px-3 text-[11px] text-fg normal-case outline-none focus:border-accent" />
+                {t('missions.fieldTitle')}
+                <input autoFocus required value={formTitle} onChange={(event) => setFormTitle(event.target.value)} className="h-[34px] bg-bg border border-line px-3 text-[11px] text-fg normal-case outline-none focus:border-accent placeholder:text-fg-dim/40 placeholder:italic" />
               </label>
               <label className="flex flex-col gap-1.5 text-[9px] uppercase text-fg-dim">
-                Objective
-                <textarea required rows={7} value={formObjective} onChange={(event) => setFormObjective(event.target.value)} className="bg-bg border border-line p-3 text-[11px] text-fg normal-case resize-y outline-none focus:border-accent" />
+                {t('missions.fieldObjective')}
+                <textarea required rows={7} value={formObjective} onChange={(event) => setFormObjective(event.target.value)} className="bg-bg border border-line p-3 text-[11px] text-fg normal-case resize-y outline-none focus:border-accent placeholder:text-fg-dim/40 placeholder:italic" />
               </label>
               <label className="flex flex-col gap-1.5 text-[9px] uppercase text-fg-dim">
-                Acceptance Criteria - one per line
-                <textarea rows={5} value={formCriteria} onChange={(event) => setFormCriteria(event.target.value)} className="bg-bg border border-line p-3 text-[11px] text-fg normal-case resize-y outline-none focus:border-accent" />
+                {t('missions.fieldCriteria')}
+                <textarea rows={5} value={formCriteria} onChange={(event) => setFormCriteria(event.target.value)} className="bg-bg border border-line p-3 text-[11px] text-fg normal-case resize-y outline-none focus:border-accent placeholder:text-fg-dim/40 placeholder:italic" />
               </label>
               <label className="flex flex-col gap-1.5 text-[9px] uppercase text-fg-dim">
-                Priority
+                {t('missions.fieldPriority')}
                 <select value={formPriority} onChange={(event) => setFormPriority(event.target.value as MissionPriority)} className="h-[34px] bg-bg border border-line px-3 text-[11px] text-fg outline-none focus:border-accent">
-                  <option value="low">Low</option>
-                  <option value="normal">Normal</option>
-                  <option value="high">High</option>
-                  <option value="critical">Critical</option>
+                  <option value="low">{t('missions.priorities.low')}</option>
+                  <option value="normal">{t('missions.priorities.normal')}</option>
+                  <option value="high">{t('missions.priorities.high')}</option>
+                  <option value="critical">{t('missions.priorities.critical')}</option>
                 </select>
               </label>
               <label className="flex items-center gap-2 text-[10px] text-fg-mid normal-case cursor-pointer">
                 <input type="checkbox" checked={formSetActive} onChange={(event) => setFormSetActive(event.target.checked)} className="accent-[var(--theme-accent)]" />
-                Set as the orchestrator's active mission
+                {t('missions.fieldSetActive')}
               </label>
             </div>
             <div className="h-[50px] border-t border-line flex items-center justify-end px-4 gap-2">
-              <button type="button" onClick={() => setModalMode(null)} className="border border-line px-4 py-2 text-[9px] text-fg uppercase">Cancel</button>
-              <button type="submit" disabled={busy || !formTitle.trim() || !formObjective.trim()} className="bg-accent text-panel px-4 py-2 text-[9px] uppercase disabled:opacity-50">
-                {modalMode === 'create' ? 'Create Mission' : 'Save Changes'}
+              <button type="button" onClick={() => setModalMode(null)} className="border border-line px-4 py-2 text-[9px] text-fg uppercase hover:border-line-2 cursor-pointer">{t('missions.cancel')}</button>
+              <button type="submit" disabled={busy || !formTitle.trim() || !formObjective.trim()} className="bg-accent text-panel px-4 py-2 text-[9px] uppercase disabled:opacity-50 font-medium cursor-pointer border-none">
+                {modalMode === 'create' ? t('missions.createMission') : t('missions.saveChanges')}
               </button>
             </div>
           </form>
@@ -466,16 +471,16 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
       {contextMenu && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setContextMenu(null)} onContextMenu={(event) => { event.preventDefault(); setContextMenu(null); }} />
-          <div className="fixed z-50 min-w-[150px] border border-line bg-panel p-1" style={{ top: contextMenu.y, left: contextMenu.x }}>
+          <div className="fixed z-50 min-w-[150px] border border-line bg-panel p-1 shadow-lg" style={{ top: contextMenu.y, left: contextMenu.x }}>
             <button
               type="button"
               onClick={() => {
                 removeMission(contextMenu.missionId);
                 setContextMenu(null);
               }}
-              className="w-full text-left px-3 py-2 text-[9px] uppercase text-danger hover:bg-danger/5"
+              className="w-full text-left px-3 py-2 text-[9px] uppercase text-danger hover:bg-danger/10 cursor-pointer"
             >
-              Delete Mission
+              {t('missions.deleteMission')}
             </button>
           </div>
         </>
@@ -483,9 +488,17 @@ export const MissionsScreen: React.FC<MissionsScreenProps> = ({
 
       <div className="h-[28px] shrink-0 border-t border-line flex items-center px-[14px] bg-panel text-[9px] uppercase">
         <span className="text-fg-dim">{project.nm}</span>
+        <div className="w-[1px] h-[14px] bg-line mx-4 shrink-0" />
+        <span
+          onClick={() => onNavigate('usage')}
+          className="text-fg-dim cursor-pointer hover:text-fg transition-colors select-none"
+          title="Total project tokens (click to view Usage)"
+        >
+          {t('common.tokens')} <b className="text-accent font-mono ml-1 font-normal">{formatTokenCount(totalTokens)}</b>
+        </span>
         <div className="flex-1" />
         <span className={activeMissionId ? 'text-accent' : 'text-fg-dim'}>
-          {activeMissionId ? `Active ${activeMissionId}` : 'No active mission'}
+          {activeMissionId ? `${t('missions.activeLabel')} ${activeMissionId}` : t('missions.noActiveMission')}
         </span>
       </div>
     </div>

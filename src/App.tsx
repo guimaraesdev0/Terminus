@@ -10,6 +10,10 @@ import { AgentsScreen } from './screens/AgentsScreen';
 import { listAgentProfiles } from './utils/agentProfileService';
 import type { AgentProfile, AgentProfileSnapshot } from './domain/agentProfiles';
 import { MissionsScreen } from './screens/MissionsScreen';
+import { UsageScreen } from './screens/UsageScreen';
+import type { ProjectTokenUsage } from './domain/usage';
+import { NewsModal } from './components/news/NewsModal';
+import { useUpdateState } from './utils/updateState';
 import { Agent, INITIAL_AGENTS } from './mock/agents';
 import type { AgentPanel, AgentProvider, AgentRuntimeRole } from './components/workspace/TerminalPanel';
 import { buildAutoLayout, getBalancedSpans, normalizeLayout, NODE_START_X, NODE_START_Y, GRID_Y } from './utils/runtimeLayout';
@@ -40,8 +44,9 @@ import {
   selectDirectory, 
   checkProjectDirectory
 } from './utils/projectService';
+import { useHotkeys } from './utils/hotkeyService';
 
-export type ScreenState = 'startup' | 'projects' | 'settings' | 'workspace' | 'missions' | 'runtime' | 'agents';
+export type ScreenState = 'startup' | 'projects' | 'settings' | 'workspace' | 'missions' | 'runtime' | 'agents' | 'usage';
 
 const createEmptyRuntimeSession = (): ProjectRuntimeSession => ({
   panels: [],
@@ -54,6 +59,7 @@ const createEmptyRuntimeSession = (): ProjectRuntimeSession => ({
 });
 
 function App() {
+  const { newsModalOpen, closeNewsModal, newsModalInitialTarget, openNewsModal, updateInfo } = useUpdateState();
   const [onboardingInfo, setOnboardingInfo] = useState<OnboardingInfo | null>(null);
   const [onboardingLoadError, setOnboardingLoadError] = useState<string | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
@@ -63,16 +69,61 @@ function App() {
     catch (error) { setOnboardingLoadError(error instanceof Error ? error.message : 'Please try again.'); }
   }, []);
   useEffect(() => { void loadOnboarding(); }, [loadOnboarding]);
+
+  const startupModalTriggeredRef = useRef(false);
+
+  // Automatically display the News & Updates modal on cold app start (after onboarding is passed)
+  useEffect(() => {
+    const isOnboardingFinished = onboardingDismissed || (onboardingInfo && onboardingInfo.state.status !== 'pending');
+    if (isOnboardingFinished && !startupModalTriggeredRef.current) {
+      startupModalTriggeredRef.current = true;
+      openNewsModal(updateInfo?.available ? updateInfo.latestVersion : undefined);
+    }
+  }, [onboardingInfo, onboardingDismissed, updateInfo?.available, updateInfo?.latestVersion, openNewsModal]);
   const [currentScreen, setCurrentScreen] = useState<ScreenState>('startup');
   const [activeProject, setActiveProject] = useState<Project | null>(null);
   const [agents] = useState<Agent[]>(INITIAL_AGENTS);
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
   const [agentProfilesError, setAgentProfilesError] = useState<string | null>(null);
-  const reloadAgentProfiles = useCallback(async () => {
-    try { setAgentProfiles(await listAgentProfiles()); setAgentProfilesError(null); }
+  const reloadAgentProfiles = useCallback(async (projectPath?: string | null) => {
+    try { setAgentProfiles(await listAgentProfiles(projectPath)); setAgentProfilesError(null); }
     catch (error) { setAgentProfilesError(error instanceof Error ? error.message : 'Could not load agent profiles.'); }
   }, []);
-  useEffect(() => { void reloadAgentProfiles(); }, [reloadAgentProfiles]);
+  useEffect(() => { void reloadAgentProfiles(activeProject?.pt); }, [reloadAgentProfiles, activeProject?.pt]);
+  const [projectTokenUsage, setProjectTokenUsage] = useState<ProjectTokenUsage | null>(null);
+
+  useEffect(() => {
+    if (!activeProject?.pt) {
+      setProjectTokenUsage(null);
+      return;
+    }
+
+    let isMounted = true;
+    const fetchUsage = async () => {
+      try {
+        const usage = await (window as any).ipcRenderer?.invoke('get-project-token-usage', activeProject.pt);
+        if (isMounted && usage) {
+          setProjectTokenUsage(usage);
+        }
+      } catch (err) {
+        console.error('Failed to get token usage:', err);
+      }
+    };
+    void fetchUsage();
+
+    const handleUpdate = (_event: any, usage: ProjectTokenUsage) => {
+      if (usage && usage.projectPath?.toLowerCase() === activeProject.pt.toLowerCase()) {
+        setProjectTokenUsage(usage);
+      }
+    };
+
+    (window as any).ipcRenderer?.on('project-token-usage-updated', handleUpdate);
+
+    return () => {
+      isMounted = false;
+      (window as any).ipcRenderer?.off('project-token-usage-updated', handleUpdate);
+    };
+  }, [activeProject?.pt]);
   const [runtimeSessions, setRuntimeSessions] = useState<Record<string, ProjectRuntimeSession>>({});
   const runtimeSessionsRef = useRef<Record<string, ProjectRuntimeSession>>({});
 
@@ -366,8 +417,8 @@ function App() {
                 ...current.layout.filter((item) => current.panels.some((panel) => panel.id === item.i)),
                 {
                   i: nextPanel.id,
-                  x: 0,
-                  y: Infinity,
+                  x: NODE_START_X + (current.panels.length % 3) * 690,
+                  y: NODE_START_Y + Math.floor(current.panels.length / 3) * 430,
                   w: nextPanel.colSpan || 3,
                   h: nextPanel.rowSpan || 1,
                   minW: 1,
@@ -409,6 +460,166 @@ function App() {
                 }
                 : panel
             ))
+          }
+        };
+      });
+
+      return { success: true };
+    }
+
+    if (command === 'create-notepad-panel') {
+      const projectPath = asRequiredString(payload.projectPath, 'projectPath');
+      const panelId = asRequiredString(payload.panelId, 'panelId');
+      const requestedName = asOptionalString(payload.name);
+      const requestedContent = asOptionalString(payload.content) || '';
+      const requestedOrchestratorNodeId = asOptionalString(payload.orchestratorNodeId);
+
+      let createdPanel: AgentPanel | null = null;
+
+      setRuntimeSessions((prev) => {
+        const current = prev[projectPath] || createEmptyRuntimeSession();
+        const notepadCount = current.panels.filter((panel) => panel.type === 'notepad').length;
+        const displayName = requestedName || `Notepad #${notepadCount + 1}`;
+        const nextPanel: AgentPanel = {
+          id: panelId,
+          name: displayName,
+          status: 'on',
+          logs: '',
+          type: 'notepad',
+          metadata: {
+            notepad_title: displayName,
+            notepad_content: requestedContent
+          },
+          width: 440,
+          height: 320,
+          colSpan: 3,
+          rowSpan: 1
+        };
+        createdPanel = nextPanel;
+
+        const nextPanels = [...current.panels, nextPanel];
+
+        return {
+          ...prev,
+          [projectPath]: {
+            ...current,
+            layoutMode: 'manual',
+            panels: nextPanels,
+            selectedPanelId: current.selectedPanelId,
+            connections: requestedOrchestratorNodeId && current.panels.some((panel) => panel.id === requestedOrchestratorNodeId)
+              ? [
+                ...(current.connections || []),
+                {
+                  id: `edge-${Math.random().toString(36).slice(2, 8)}`,
+                  fromId: requestedOrchestratorNodeId,
+                  toId: nextPanel.id
+                }
+              ]
+              : current.connections || [],
+            nodeLayers: {
+              ...(current.nodeLayers || {}),
+              [nextPanel.id]: Math.max(
+                1,
+                ...Object.values(current.nodeLayers || {}),
+                ...(current.canvasItems || []).map((item) => item.zIndex || 1)
+              ) + 1
+            },
+            layout: [
+              ...current.layout.filter((item) => current.panels.some((panel) => panel.id === item.i)),
+              {
+                i: nextPanel.id,
+                x: NODE_START_X + (current.panels.length % 3) * 60,
+                y: NODE_START_Y + (current.panels.length % 3) * 60,
+                w: nextPanel.colSpan || 3,
+                h: nextPanel.rowSpan || 1,
+                minW: 1,
+                minH: 1
+              }
+            ]
+          }
+        };
+      });
+
+      return { panel: createdPanel };
+    }
+
+    if (command === 'update-notepad-panel') {
+      const projectPath = asRequiredString(payload.projectPath, 'projectPath');
+      const panelId = asRequiredString(payload.panelId, 'panelId');
+      const content = asOptionalString(payload.content) ?? undefined;
+      const title = (asOptionalString(payload.title) || asOptionalString(payload.name)) ?? undefined;
+
+      setRuntimeSessions((prev) => {
+        const current = prev[projectPath] || createEmptyRuntimeSession();
+        return {
+          ...prev,
+          [projectPath]: {
+            ...current,
+            panels: current.panels.map((panel) => (
+              panel.id === panelId
+                ? {
+                  ...panel,
+                  name: title || panel.name,
+                  metadata: {
+                    ...panel.metadata,
+                    notepad_content: content !== undefined ? content : panel.metadata.notepad_content,
+                    notepad_title: title || panel.metadata.notepad_title
+                  }
+                }
+                : panel
+            ))
+          }
+        };
+      });
+
+      return { success: true };
+    }
+
+    if (command === 'connect-nodes') {
+      const projectPath = asRequiredString(payload.projectPath, 'projectPath');
+      const fromId = asRequiredString(payload.fromId, 'fromId');
+      const toId = asRequiredString(payload.toId, 'toId');
+
+      setRuntimeSessions((prev) => {
+        const current = prev[projectPath] || createEmptyRuntimeSession();
+        const existing = (current.connections || []).some(
+          (c) => (c.fromId === fromId && c.toId === toId) || (c.fromId === toId && c.toId === fromId)
+        );
+        if (existing) return prev;
+
+        return {
+          ...prev,
+          [projectPath]: {
+            ...current,
+            connections: [
+              ...(current.connections || []),
+              {
+                id: `edge-${Math.random().toString(36).slice(2, 8)}`,
+                fromId,
+                toId
+              }
+            ]
+          }
+        };
+      });
+
+      return { success: true };
+    }
+
+    if (command === 'disconnect-nodes') {
+      const projectPath = asRequiredString(payload.projectPath, 'projectPath');
+      const fromId = asRequiredString(payload.fromId, 'fromId');
+      const toId = asRequiredString(payload.toId, 'toId');
+
+      setRuntimeSessions((prev) => {
+        const current = prev[projectPath] || createEmptyRuntimeSession();
+        return {
+          ...prev,
+          [projectPath]: {
+            ...current,
+            connections: (current.connections || []).filter(
+              (c) => !((c.fromId === fromId && c.toId === toId) || (c.fromId === toId && c.toId === fromId))
+            )
           }
         };
       });
@@ -761,15 +972,18 @@ function App() {
             ? buildAutoLayout(nextPanels)
             : normalizeLayout([
               ...current.layout.filter((item) => current.panels.some((panel) => panel.id === item.i)),
-              ...newPanels.map((panel) => ({
-                i: panel.id,
-                x: 0,
-                y: Infinity,
-                w: panel.colSpan || 3,
-                h: panel.rowSpan || 1,
-                minW: 1,
-                minH: 1
-              }))
+              ...newPanels.map((panel, idx) => {
+                const totalIndex = current.panels.length + idx;
+                return {
+                  i: panel.id,
+                  x: NODE_START_X + (totalIndex % 3) * 690,
+                  y: NODE_START_Y + Math.floor(totalIndex / 3) * 430,
+                  w: panel.colSpan || 3,
+                  h: panel.rowSpan || 1,
+                  minW: 1,
+                  minH: 1
+                };
+              })
             ])
         }
       };
@@ -854,6 +1068,46 @@ function App() {
     await enterProject(proj);
   };
 
+  useHotkeys({
+    'global:newProject': () => {
+      setCreateModalOpen(true);
+      setCreateProjectError(null);
+    },
+    'global:openProject': () => {
+      void handleSelectAndOpenDirectory();
+    },
+    'nav:projects': () => {
+      setCurrentScreen('projects');
+    },
+    'nav:workspace': () => {
+      if (activeProject) {
+        setCurrentScreen('workspace');
+      } else {
+        setCurrentScreen('projects');
+      }
+    },
+    'nav:missions': () => {
+      if (activeProject) {
+        setCurrentScreen('missions');
+      } else {
+        setCurrentScreen('projects');
+      }
+    },
+    'nav:usage': () => {
+      if (activeProject) {
+        setCurrentScreen('usage');
+      } else {
+        setCurrentScreen('projects');
+      }
+    },
+    'nav:agents': () => {
+      setCurrentScreen('agents');
+    },
+    'nav:settings': () => {
+      setCurrentScreen('settings');
+    }
+  });
+
   const handleBrowseCreatePath = async () => {
     const folderPath = await selectDirectory();
     if (!folderPath) return;
@@ -890,11 +1144,13 @@ function App() {
           recentProject={recentProject}
           historyCount={projectHistory.length}
           totalPanelsCount={totalPanelsCount}
+          totalTokens={projectTokenUsage?.totalTokens ?? 0}
           onOpenProject={handleOpenProject}
           onSelectDirectory={handleSelectAndOpenDirectory}
           activeProject={activeProject}
           onCloseProject={handleCloseProject}
           onNewProject={handleNewProjectTrigger}
+          onOpenUsage={() => setCurrentScreen('usage')}
         />
       )}
       {currentScreen === 'projects' && (
@@ -911,7 +1167,17 @@ function App() {
         />
       )}
       {currentScreen === 'agents' && (
-        <AgentsScreen project={activeProject} onNavigate={handleNavigate} profiles={agentProfiles} onProfilesChange={setAgentProfiles} loadError={agentProfilesError} onReload={() => void reloadAgentProfiles()} totalPanelsCount={totalPanelsCount} onCloseProject={handleCloseProject} />
+        <AgentsScreen 
+          project={activeProject} 
+          onNavigate={handleNavigate} 
+          profiles={agentProfiles} 
+          onProfilesChange={setAgentProfiles} 
+          loadError={agentProfilesError} 
+          onReload={() => void reloadAgentProfiles(activeProject?.pt)} 
+          totalPanelsCount={totalPanelsCount} 
+          totalTokens={projectTokenUsage?.totalTokens ?? 0}
+          onCloseProject={handleCloseProject} 
+        />
       )}
       {currentScreen === 'settings' && (
         <SettingsScreen 
@@ -922,23 +1188,40 @@ function App() {
           totalPanelsCount={totalPanelsCount}
         />
       )}
+      {activeProject && (
+        <div
+          className="w-full h-full flex flex-col"
+          style={{ display: (currentScreen === 'workspace' || currentScreen === 'runtime') ? 'flex' : 'none' }}
+        >
+          <WorkspaceScreen 
+            project={activeProject as any} 
+            onNavigate={handleNavigate as any} 
+            agents={agents}
+            agentProfiles={agentProfiles}
+            session={activeRuntimeSession}
+            totalPanelsCount={totalPanelsCount}
+            totalTokens={projectTokenUsage?.totalTokens ?? 0}
+            onSessionChange={updateRuntimeSession}
+            onCloseProject={handleCloseProject}
+          />
+        </div>
+      )}
       {currentScreen === 'missions' && activeProject && (
         <MissionsScreen 
           project={activeProject as any} 
           onNavigate={handleNavigate as any} 
           totalPanelsCount={totalPanelsCount}
+          totalTokens={projectTokenUsage?.totalTokens ?? 0}
           onCloseProject={handleCloseProject}
         />
       )}
-      {(currentScreen === 'workspace' || currentScreen === 'runtime') && activeProject && (
-        <WorkspaceScreen 
+      {currentScreen === 'usage' && activeProject && (
+        <UsageScreen 
           project={activeProject as any} 
           onNavigate={handleNavigate as any} 
-          agents={agents}
-          agentProfiles={agentProfiles}
-          session={activeRuntimeSession}
+          usage={projectTokenUsage}
+          onUsageChange={setProjectTokenUsage}
           totalPanelsCount={totalPanelsCount}
-          onSessionChange={updateRuntimeSession}
           onCloseProject={handleCloseProject}
         />
       )}
@@ -1050,6 +1333,8 @@ function App() {
       )}
 
       {/* Reusable Warning & Load Error Modal Overlay */}
+      <NewsModal isOpen={newsModalOpen} onClose={closeNewsModal} initialSlugOrVersion={newsModalInitialTarget} />
+
       {errorModal && (
         <div className="fixed inset-0 bg-bg/85 backdrop-blur-sm z-[101] flex items-center justify-center text-fg font-mono">
           <div className="w-[500px] bg-panel border border-line shadow-2xl flex flex-col">

@@ -7,12 +7,13 @@ import { exec } from 'node:child_process';
 // Each harness keeps its own conversation store. Terminus records the session
 // id of every agent terminal so the terminal can be resumed after a restart:
 //
-//   claude    id chosen by Terminus (--session-id), resumed with --resume <id>
-//   codex     discovered in $CODEX_HOME/sessions, resumed with `codex resume <id>`
-//   opencode  discovered with `opencode session list`, resumed with -s <id>
-//   gemini    discovered in ~/.gemini/tmp/*/chats, resumed with --resume <id>
+//   claude       id chosen by Terminus (--session-id), resumed with --resume <id>
+//   codex        discovered in $CODEX_HOME/sessions, resumed with `codex resume <id>`
+//   opencode     discovered with `opencode session list`, resumed with -s <id>
+//   gemini       discovered in ~/.gemini/tmp/*/chats, resumed with --resume <id>
+//   antigravity  discovered in ~/.gemini/antigravity-cli, resumed with --conversation <id>
 
-export type DiscoverableProvider = 'codex' | 'opencode' | 'gemini';
+export type DiscoverableProvider = 'codex' | 'opencode' | 'gemini' | 'antigravity';
 
 const normalizePath = (value: string) => path.resolve(value).replace(/[\\/]+$/, '').toLowerCase();
 
@@ -23,6 +24,11 @@ export function claudeTranscriptExists(projectPath: string, sessionId: string): 
   const configDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
   const projectDir = path.resolve(projectPath).replace(/[^A-Za-z0-9]/g, '-');
   return fs.existsSync(path.join(configDir, 'projects', projectDir, `${sessionId}.jsonl`));
+}
+
+export function antigravityConversationExists(sessionId: string): boolean {
+  const antigravityDir = process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.gemini', 'antigravity-cli');
+  return fs.existsSync(path.join(antigravityDir, 'conversations', `${sessionId}.db`));
 }
 
 export async function discoverAgentSession(
@@ -38,6 +44,8 @@ export async function discoverAgentSession(
       return discoverOpenCodeSession(projectPath, launchedAt, claimed);
     case 'gemini':
       return discoverGeminiSession(projectPath, launchedAt, claimed);
+    case 'antigravity':
+      return discoverAntigravitySession(projectPath, launchedAt, claimed);
   }
 }
 
@@ -172,3 +180,61 @@ function discoverGeminiSession(projectPath: string, launchedAt: number, claimed:
   candidates.sort((left, right) => left.createdAt - right.createdAt);
   return candidates[0]?.id ?? null;
 }
+
+function discoverAntigravitySession(projectPath: string, launchedAt: number, claimed: Set<string>): string | null {
+  const antigravityDir = process.env.ANTIGRAVITY_CONFIG_DIR || path.join(os.homedir(), '.gemini', 'antigravity-cli');
+  const target = normalizePath(projectPath);
+  const historyPath = path.join(antigravityDir, 'history.jsonl');
+
+  if (fs.existsSync(historyPath)) {
+    try {
+      const content = fs.readFileSync(historyPath, 'utf-8');
+      const lines = content.trim().split(/\r?\n/);
+      for (let i = lines.length - 1; i >= Math.max(0, lines.length - 200); i--) {
+        const line = lines[i]?.trim();
+        if (!line) continue;
+        try {
+          const entry = JSON.parse(line);
+          const id = entry?.conversationId;
+          const workspace = entry?.workspace;
+          const timestamp = entry?.timestamp;
+          if (typeof id === 'string' && typeof workspace === 'string' && typeof timestamp === 'number') {
+            if (timestamp >= launchedAt - LAUNCH_SLACK_MS && normalizePath(workspace) === target && !claimed.has(id)) {
+              return id;
+            }
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+    } catch {
+      // ignore read error
+    }
+  }
+
+  const convDir = path.join(antigravityDir, 'conversations');
+  if (fs.existsSync(convDir)) {
+    try {
+      const files = fs.readdirSync(convDir);
+      const candidates: Array<{ id: string; createdAt: number }> = [];
+      for (const file of files) {
+        if (!file.endsWith('.db')) continue;
+        const id = file.slice(0, -3);
+        if (/^[a-f0-9-]{36}$/i.test(id) && !claimed.has(id)) {
+          const stat = fs.statSync(path.join(convDir, file));
+          const createdAt = Math.max(stat.birthtimeMs, stat.mtimeMs);
+          if (createdAt >= launchedAt - LAUNCH_SLACK_MS) {
+            candidates.push({ id, createdAt });
+          }
+        }
+      }
+      candidates.sort((a, b) => b.createdAt - a.createdAt);
+      if (candidates.length > 0) return candidates[0].id;
+    } catch {
+      // ignore
+    }
+  }
+
+  return null;
+}
+

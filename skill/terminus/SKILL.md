@@ -49,14 +49,19 @@ terminal adds the Terminus CLI guide, its worker/orchestrator role and the chose
 profile's instructions. `TERMINUS_INSTRUCTIONS_FILE` identifies that session's
 combined instructions. The profile is snapshotted with the terminal, so editing
 or deleting a saved profile does not change a running or restored session.
-Providers: `codex`, `claude`, `gemini`, `opencode`, `kimi`, `cursor`, `grok`,
+Providers: `antigravity` (`agy`), `codex`, `claude`, `gemini`, `opencode`, `kimi`, `cursor`, `grok`,
 `copilot`, or `custom`. The CLI must already be installed and authenticated.
 Only orchestrators can create another orchestrator; workers cannot promote
 their own role. Worker mission commands remain blocked by the bridge.
 For provider-specific loading and resume behavior, read
 [provider integrations](references/providers.md).
 
-Delegating to an agent terminal (worker running Codex, Claude Code, Gemini,
+### Canvas terminals for web servers, backends, and shell commands
+- **Spawning dev servers and backends**: You are completely free to open terminal nodes on the canvas at any time using `terminus terminal open --name <name> --command "<cmd>"`. Use them to run web dev servers (Vite, Next.js, Express), backends, database watchers, compilers, or test suites.
+- **No external host windows**: **NEVER** attempt to launch detached external shell windows on the user's host operating system or run unmonitored background daemons. The correct, observable, and controllable architecture is to spawn a terminal node directly on the Terminus canvas.
+- **Hierarchy and interlinking**: Any terminal or browser you open is automatically linked to your node in the canvas hierarchy. You can interlink, monitor, write input to, and read logs from any terminal node in the hierarchy where you have permission.
+
+Delegating to an agent terminal (worker running Antigravity, Codex, Claude Code, Gemini,
 OpenCode, ...):
 
 1. `terminus graph` to find the worker and confirm it is `running`.
@@ -197,6 +202,29 @@ start the route, then use `ui`/`screenshot` to check that the app reacts
 location, as on a real phone. Without `--roads` the route is a straight line
 between points. `--roads` sends the coordinates to the public OSRM demo
 server (router.project-osrm.org); use a GPX/KML file for private routes.
+
+## 4c. Notepads (shared scratchpads and context)
+
+Notepads are collaborative plain text blocks on the canvas used for:
+- **To-do lists**: shared task checklists that workers and orchestrators track and check off.
+- **Notes & scratchpads**: architecture notes, temporary specs, run logs, and design decisions.
+- **User prompts & instructions**: direct prompts, custom guidelines, or constraints left by the user on the canvas for connected agents to read and execute.
+
+Multiple terminals (orchestrator and workers) can connect to the same notepad simultaneously to share context without interrupting each other's terminal input streams.
+
+```bash
+terminus notepad list                                # connected notepads
+terminus notepad read <panelId> --raw                # read plain text content (ideal for scripts/prompts)
+terminus notepad read <panelId> --tail 40            # inspect latest entries or recent checklist updates
+terminus notepad write <panelId> "new content"       # overwrite content
+terminus notepad write <panelId> --stdin < spec.md   # overwrite from file
+terminus notepad append <panelId> "\n- [x] done"     # append log/status without overwriting
+terminus notepad open --name "Sprint Tasks"          # create a new notepad connected to you
+terminus notepad connect <panelId> --target <nodeId> # link another terminal to the notepad
+terminus notepad disconnect <panelId> --target <id>  # unlink a terminal from the notepad
+```
+
+For full patterns and multi-agent coordination, read [notepad reference](references/notepad.md).
 
 ## 5. Missions (orchestrator)
 

@@ -22,20 +22,22 @@ interface TerminalPanelProps extends React.HTMLAttributes<HTMLDivElement> {
   onUpdateSpans?: (panelId: string, colSpan: number, rowSpan: number) => void;
   onManualResize?: (panelId: string, colSpan: number, rowSpan: number, commit?: boolean) => void;
   onBrowserResize?: (panelId: string, width: number, height: number, deltaX: number, deltaY: number) => void;
+  onResize?: (panelId: string, width: number, height: number, deltaX: number, deltaY: number) => void;
   onSelectPanel?: (panelId: string) => void;
   onContextMenu?: (e: React.MouseEvent) => void;
   onBrowserNavigate?: (panelId: string, url: string) => void;
   onBrowserContextMenu?: (panelId: string, x: number, y: number) => void;
 }
 
-export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps>(({
+export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, TerminalPanelProps>(({
   panel,
   isSelected = false,
   onClose,
   onToggleSize,
-  onUpdateSpans,
-  onManualResize,
+  onUpdateSpans: _onUpdateSpans,
+  onManualResize: _onManualResize,
   onBrowserResize,
+  onResize,
   onSelectPanel,
   onContextMenu,
   onBrowserNavigate,
@@ -247,6 +249,7 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
       const resizeObserver = new ResizeObserver((entries) => {
         if (!entries.length) return;
         const w = entries[0].contentRect.width;
+        if (w <= 0) return;
         const targetFontSize = Math.min(baseFontSizeRef.current, Math.max(5, Math.floor(w / 45)));
 
         if (term.options.fontSize !== targetFontSize) {
@@ -288,7 +291,7 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
       // In-page navigations of subframes do not change the panel URL.
       if (panel.type === 'chromium' && e.isMainFrame !== false) onBrowserNavigate?.(panel.id, e.url);
     };
-  });
+  }, [panel.type, panel.id, onBrowserNavigate]);
 
   useEffect(() => {
     if (panel.type !== 'chromium') return;
@@ -413,27 +416,33 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
     }
   };
 
-  const startBrowserResize = (event: React.PointerEvent, direction: string) => {
-    if (event.button !== 0 || !panelRootRef.current || !onBrowserResize) return;
+  const startFreeResize = (event: React.PointerEvent, direction: string) => {
+    const handleResize = onResize || onBrowserResize;
+    if (event.button !== 0 || !panelRootRef.current || !handleResize) return;
     event.preventDefault(); event.stopPropagation();
     browserResizeCleanupRef.current?.();
     const node = panelRootRef.current;
     const bounds = node.getBoundingClientRect();
-    const startWidth = node.offsetWidth;
-    const startHeight = node.offsetHeight;
-    const scale = bounds.width / startWidth;
+    const startWidth = Math.max(MIN_BROWSER_WIDTH, node.offsetWidth || bounds.width || 600);
+    const startHeight = Math.max(MIN_BROWSER_HEIGHT, node.offsetHeight || bounds.height || 400);
+    const rawScale = bounds.width && startWidth ? bounds.width / startWidth : 1;
+    const scale = (rawScale && Number.isFinite(rawScale) && rawScale > 0.05) ? rawScale : 1;
     const startX = event.clientX;
     const startY = event.clientY;
     const pointerId = event.pointerId;
     const horizontal = direction.includes('e') ? 1 : direction.includes('w') ? -1 : 0;
     const vertical = direction.includes('s') ? 1 : direction.includes('n') ? -1 : 0;
     setIsPointerResizing(true);
-    node.setPointerCapture(pointerId);
+    try {
+      node.setPointerCapture(pointerId);
+    } catch {
+      // Pointer capture might fail if pointer is released immediately
+    }
     const move = (next: PointerEvent) => {
       if (next.pointerId !== pointerId) return;
       const width = Math.round(Math.min(MAX_BROWSER_SIZE, Math.max(MIN_BROWSER_WIDTH, startWidth + horizontal * (next.clientX - startX) / scale)));
       const height = Math.round(Math.min(MAX_BROWSER_SIZE, Math.max(MIN_BROWSER_HEIGHT, startHeight + vertical * (next.clientY - startY) / scale)));
-      onBrowserResize(panel.id, width, height, horizontal < 0 ? startWidth - width : 0, vertical < 0 ? startHeight - height : 0);
+      handleResize(panel.id, width, height, horizontal < 0 ? startWidth - width : 0, vertical < 0 ? startHeight - height : 0);
     };
     const cleanup = () => {
       document.removeEventListener('pointermove', move);
@@ -448,72 +457,6 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', finish);
     document.addEventListener('pointercancel', cancel);
-  };
-
-  const startManualResize = (e: React.PointerEvent, mode: 'width' | 'height' | 'both') => {
-    e.preventDefault();
-    e.stopPropagation();
-
-    if (!panelRootRef.current) return;
-
-    const pointerId = e.pointerId;
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startCols = Math.max(1, panel.colSpan || 3);
-    const startRows = Math.max(1, panel.rowSpan || 1);
-    const rect = panelRootRef.current.getBoundingClientRect();
-    const colUnit = Math.max(1, rect.width / startCols);
-    const rowUnit = Math.max(1, rect.height / startRows);
-
-    const emitResize = (nextCols: number, nextRows: number, commit = false) => {
-      if (onManualResize) {
-        onManualResize(panel.id, nextCols, nextRows, commit);
-      } else if (commit && onUpdateSpans) {
-        onUpdateSpans(panel.id, nextCols, nextRows);
-      }
-    };
-
-    const handlePointerMove = (moveEvent: PointerEvent) => {
-      const deltaX = moveEvent.clientX - startX;
-      const deltaY = moveEvent.clientY - startY;
-
-      const nextCols = mode === 'height'
-        ? startCols
-        : Math.max(1, startCols + Math.round(deltaX / colUnit));
-      const nextRows = mode === 'width'
-        ? startRows
-        : Math.max(1, startRows + Math.round(deltaY / rowUnit));
-
-      emitResize(nextCols, nextRows, false);
-    };
-
-    const handlePointerUp = (upEvent: PointerEvent) => {
-      const deltaX = upEvent.clientX - startX;
-      const deltaY = upEvent.clientY - startY;
-
-      const nextCols = mode === 'height'
-        ? startCols
-        : Math.max(1, startCols + Math.round(deltaX / colUnit));
-      const nextRows = mode === 'width'
-        ? startRows
-        : Math.max(1, startRows + Math.round(deltaY / rowUnit));
-
-      emitResize(nextCols, nextRows, true);
-
-      document.removeEventListener('pointermove', handlePointerMove);
-      document.removeEventListener('pointerup', handlePointerUp);
-
-      if (panelRootRef.current?.hasPointerCapture(pointerId)) {
-        panelRootRef.current.releasePointerCapture(pointerId);
-      }
-
-      setIsPointerResizing(false);
-    };
-
-    panelRootRef.current.setPointerCapture(pointerId);
-    setIsPointerResizing(true);
-    document.addEventListener('pointermove', handlePointerMove);
-    document.addEventListener('pointerup', handlePointerUp);
   };
 
   return (
@@ -638,24 +581,23 @@ export const TerminalPanel = React.forwardRef<HTMLDivElement, TerminalPanelProps
         </div>
       )}
 
-      {panel.type === 'chromium' ? ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'].map((direction) => (
-        <button key={direction} type="button" aria-label={`Resize browser ${direction}`} title="Resize browser" className={`panel-edge-resize browser-edge-resize browser-edge-resize-${direction}`} onPointerDown={(event) => startBrowserResize(event, direction)} />
-      )) : <>
-      <div
-        className="panel-edge-resize panel-edge-resize-e"
-        onPointerDown={(e) => startManualResize(e, 'width')}
-      />
-      <div
-        className="panel-edge-resize panel-edge-resize-s"
-        onPointerDown={(e) => startManualResize(e, 'height')}
-      />
-      <div
-        className="panel-edge-resize panel-edge-resize-se"
-        onPointerDown={(e) => startManualResize(e, 'both')}
-      />
-      </>}
+      {/* Invisible overlay while resizing to prevent webview/terminal/iframe from swallowing pointer events */}
+      {isPointerResizing && (
+        <div className="absolute inset-0 z-[200] bg-transparent cursor-grabbing pointer-events-auto" />
+      )}
+
+      {['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw'].map((direction) => (
+        <button
+          key={direction}
+          type="button"
+          aria-label={`Resize panel ${direction}`}
+          title="Resize window"
+          className={`panel-edge-resize browser-edge-resize browser-edge-resize-${direction}`}
+          onPointerDown={(event) => startFreeResize(event, direction)}
+        />
+      ))}
     </div>
   );
-});
+}));
 
 TerminalPanel.displayName = 'TerminalPanel';

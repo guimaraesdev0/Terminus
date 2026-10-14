@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Project } from '../../utils/projectService';
+import { formatTokenCount } from '../../domain/usage';
 
 interface MemoryUsage {
   app: number;
@@ -11,9 +12,16 @@ interface MemoryUsage {
 interface StatusbarProps {
   activeProject?: Project | null;
   onCloseProject?: () => void;
+  totalTokens?: number;
+  onOpenUsage?: () => void;
 }
 
-export const Statusbar: React.FC<StatusbarProps> = ({ activeProject, onCloseProject }) => {
+export const Statusbar: React.FC<StatusbarProps> = ({ 
+  activeProject, 
+  onCloseProject,
+  totalTokens = 0,
+  onOpenUsage 
+}) => {
   const [mem, setMem] = useState<MemoryUsage>({ app: 0, total: 0 });
   const [time, setTime] = useState('UTC 00:00:00');
   
@@ -87,6 +95,15 @@ export const Statusbar: React.FC<StatusbarProps> = ({ activeProject, onCloseProj
       <span>
         APP <b className="text-fg-mid font-normal ml-1">{formatMem(mem.app)}</b>
       </span>
+      {activeProject && (
+        <span
+          onClick={onOpenUsage}
+          className={`flex items-center select-none transition-colors ${onOpenUsage ? 'cursor-pointer hover:text-fg' : ''}`}
+          title="Total project tokens (click to view Usage)"
+        >
+          TOKENS <b className="text-accent font-mono ml-1 font-normal">{formatTokenCount(totalTokens)}</b>
+        </span>
+      )}
       
       <div className="flex-1" />
       

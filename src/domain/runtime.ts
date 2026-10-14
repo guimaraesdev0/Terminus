@@ -6,12 +6,13 @@ import { AgentProfileSnapshotSchema } from './agentProfiles';
 export const AgentRuntimeRoleSchema = z.enum(['shell', 'worker', 'orchestrator']);
 export type AgentRuntimeRole = z.infer<typeof AgentRuntimeRoleSchema>;
 
-export const AgentProviderSchema = z.enum(['codex', 'claude', 'gemini', 'opencode', 'kimi', 'cursor', 'grok', 'copilot', 'custom']);
+export const AgentProviderSchema = z.enum(['codex', 'claude', 'gemini', 'antigravity', 'opencode', 'kimi', 'cursor', 'grok', 'copilot', 'custom']);
 export type AgentProvider = z.infer<typeof AgentProviderSchema>;
 export const AGENT_PROVIDER_OPTIONS: Array<{ value: AgentProvider; label: string; command: string }> = [
   { value: 'codex', label: 'Codex', command: 'codex' },
   { value: 'claude', label: 'Claude Code', command: 'claude' },
   { value: 'gemini', label: 'Gemini CLI', command: 'gemini' },
+  { value: 'antigravity', label: 'Antigravity (agy)', command: 'agy' },
   { value: 'opencode', label: 'OpenCode', command: 'opencode' },
   { value: 'kimi', label: 'Kimi Code', command: 'kimi' },
   { value: 'cursor', label: 'Cursor Agent', command: 'cursor-agent' },
@@ -25,7 +26,7 @@ export const RuntimePanelSchema = z.object({
   name: z.string().min(1),
   status: z.enum(['run', 'wait', 'on', 'idle']),
   logs: z.string(),
-  type: z.enum(['shell', 'chromium', 'android']),
+  type: z.enum(['shell', 'chromium', 'android', 'notepad']),
   metadata: z.object({
     initial_command: z.string().optional(),
     initial_target: z.string().optional(),
@@ -40,11 +41,16 @@ export const RuntimePanelSchema = z.object({
     agent_session_id: z.string().optional(),
     // Android device nodes: adb serial and model of the device.
     android_serial: z.string().optional(),
-    android_model: z.string().optional()
+    android_model: z.string().optional(),
+    // Notepad node text content
+    notepad_content: z.string().optional(),
+    notepad_title: z.string().optional()
   }),
   span: z.enum(['normal', 'wide', 'tall', 'full']).optional(),
   colSpan: z.number().int().positive().optional(),
   rowSpan: z.number().int().positive().optional(),
+  width: z.number().positive().finite().optional(),
+  height: z.number().positive().finite().optional(),
   customized: z.boolean().optional()
 });
 export type RuntimePanel = z.infer<typeof RuntimePanelSchema>;

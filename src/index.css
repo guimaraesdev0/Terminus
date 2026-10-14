@@ -25,7 +25,7 @@ body,
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: var(--theme-bg-dots, radial-gradient(circle, rgba(255, 255, 255, 0.105) 1.05px, transparent 1.42px) 0 0 / 22px 22px, var(--theme-bg));
+  background: var(--theme-bg-dots, var(--theme-bg));
   color: var(--theme-fg);
   font-family: var(--theme-mono);
   font-size: 12px;
@@ -322,7 +322,8 @@ body,
 .runtime-canvas-viewport {
   background:
     linear-gradient(rgba(255, 255, 255, 0.026) 1px, transparent 1px) 0 0 / 42px 42px,
-    linear-gradient(90deg, rgba(255, 255, 255, 0.026) 1px, transparent 1px) 0 0 / 42px 42px;
+    linear-gradient(90deg, rgba(255, 255, 255, 0.026) 1px, transparent 1px) 0 0 / 42px 42px,
+    var(--theme-bg);
 }
 
 .runtime-canvas-surface {
@@ -485,7 +486,7 @@ body,
 
 .panel-edge-resize {
   position: absolute;
-  z-index: 120;
+  z-index: 220;
   opacity: 0;
   pointer-events: auto;
   transition: opacity 160ms ease;
@@ -501,7 +502,7 @@ body,
   opacity: 0.42;
 }
 
-.terminal-panel-container.is-browser-panel .panel-edge-resize {
+.terminal-panel-container .panel-edge-resize {
   z-index: 220;
 }
 
@@ -624,7 +625,8 @@ body,
 [data-theme-mode="white"] .runtime-canvas-viewport {
   background:
     linear-gradient(rgba(17, 24, 39, 0.055) 1px, transparent 1px) 0 0 / 42px 42px,
-    linear-gradient(90deg, rgba(17, 24, 39, 0.055) 1px, transparent 1px) 0 0 / 42px 42px;
+    linear-gradient(90deg, rgba(17, 24, 39, 0.055) 1px, transparent 1px) 0 0 / 42px 42px,
+    var(--theme-bg);
 }
 
 [data-theme-mode="white"] .runtime-text-node:hover,

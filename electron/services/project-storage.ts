@@ -45,6 +45,16 @@ function prepareStorageDir(projectPath: string, storageDir: string) {
     'utf-8'
   );
   if (isNew) migrateLegacyTerminusFolder(projectPath, storageDir);
+
+  const projectAgentsFile = path.join(storageDir, 'agents.json');
+  const globalAgentsFile = path.join(app.getPath('userData'), 'agents.json');
+  if (!fs.existsSync(projectAgentsFile) && fs.existsSync(globalAgentsFile)) {
+    try {
+      fs.copyFileSync(globalAgentsFile, projectAgentsFile);
+    } catch (error) {
+      console.warn('Failed to seed project agents.json from global store:', error);
+    }
+  }
 }
 
 // Projects created before the CLI migration kept their state in
@@ -54,7 +64,8 @@ function migrateLegacyTerminusFolder(projectPath: string, storageDir: string) {
   const copies: Array<[string, string]> = [
     [path.join(legacyDir, 'missions'), path.join(storageDir, 'missions')],
     [path.join(legacyDir, 'state', 'active-mission.json'), path.join(storageDir, 'state', 'active-mission.json')],
-    [path.join(legacyDir, 'state', 'runtime-session.json'), path.join(storageDir, 'state', 'runtime-session.json')]
+    [path.join(legacyDir, 'state', 'runtime-session.json'), path.join(storageDir, 'state', 'runtime-session.json')],
+    [path.join(legacyDir, 'agents.json'), path.join(storageDir, 'agents.json')]
   ];
 
   for (const [source, target] of copies) {

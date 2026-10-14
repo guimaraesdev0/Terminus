@@ -32,7 +32,7 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
       <Topbar
         activeTab="projects"
         onTabChange={onNavigate as any}
-        mode={activeProject ? 'workspace' : 'global'}
+        mode="global"
         totalPanelsCount={totalPanelsCount}
         activeProject={activeProject}
         onCloseProject={onCloseProject}

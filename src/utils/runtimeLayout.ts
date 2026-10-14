@@ -74,26 +74,59 @@ export const buildAutoLayout = (items: AgentPanel[]): LayoutItem[] => {
   return layout;
 };
 
+export const MIN_CANVAS_COORD = -2000;
+export const MAX_CANVAS_COORD = 50000;
+
+export const isSaneCoord = (x?: number, y?: number): boolean => (
+  typeof x === 'number' && Number.isFinite(x) && x >= MIN_CANVAS_COORD && x <= MAX_CANVAS_COORD &&
+  typeof y === 'number' && Number.isFinite(y) && y >= MIN_CANVAS_COORD && y <= MAX_CANVAS_COORD
+);
+
+export const clampCanvasCoord = (
+  val: number,
+  fallback = 0,
+  min = MIN_CANVAS_COORD,
+  max = MAX_CANVAS_COORD
+): number => {
+  if (!Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
+};
+
 export const gridToPixel = ({ x, y }: { x: number; y: number }) => ({
   x: NODE_START_X + x * GRID_X,
   y: NODE_START_Y + y * GRID_Y
 });
 
 export const isGridLayoutItem = (item: Pick<LayoutItem, 'x' | 'y'>) => (
-  item.x <= GRID_COLUMNS && item.y < 100
+  Number.isFinite(item.x) && Number.isFinite(item.y) &&
+  item.x >= 0 && item.x <= GRID_COLUMNS &&
+  item.y >= 0 && item.y < 100
 );
 
 export const migrateLayoutToPixels = (layout: Layout): LayoutItem[] =>
-  Array.from(layout).map((item) => (
-    isGridLayoutItem(item) ? { ...item, ...gridToPixel(item) } : item
-  ));
+  Array.from(layout).map((item, index) => {
+    const raw = isGridLayoutItem(item) ? { ...item, ...gridToPixel(item) } : item;
+    const fallbackX = NODE_START_X + (index % 3) * 690;
+    const fallbackY = NODE_START_Y + Math.floor(index / 3) * 430;
+    return {
+      ...raw,
+      x: isSaneCoord(raw.x, raw.y) ? raw.x : fallbackX,
+      y: isSaneCoord(raw.x, raw.y) ? raw.y : fallbackY
+    };
+  });
 
-export const normalizeLayout = (nextLayout: Layout) => {
-  return Array.from(nextLayout).map((item) => ({
-    ...item,
-    w: Math.min(GRID_COLUMNS, Math.max(1, item.w)),
-    h: Math.max(1, item.h),
-    minW: 1,
-    minH: 1
-  }));
+export const normalizeLayout = (nextLayout: Layout): LayoutItem[] => {
+  return Array.from(nextLayout).map((item, index) => {
+    const fallbackX = NODE_START_X + (index % 3) * 690;
+    const fallbackY = NODE_START_Y + Math.floor(index / 3) * 430;
+    return {
+      ...item,
+      x: isSaneCoord(item.x, item.y) ? clampCanvasCoord(item.x, fallbackX) : fallbackX,
+      y: isSaneCoord(item.x, item.y) ? clampCanvasCoord(item.y, fallbackY) : fallbackY,
+      w: Math.min(GRID_COLUMNS, Math.max(1, item.w)),
+      h: Math.max(1, item.h),
+      minW: 1,
+      minH: 1
+    };
+  });
 };

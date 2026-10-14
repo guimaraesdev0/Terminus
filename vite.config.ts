@@ -16,7 +16,7 @@ export default defineConfig({
   plugins: [
     {
       name: 'terminus-release-branding',
-      transformIndexHtml: (html) => html.replace('/prod-icon.png', `/${buildIdentity.iconFile}`).replace('<title>Terminus Agent</title>', `<title>${buildIdentity.productName}</title>`),
+      transformIndexHtml: (html) => html.replace('/prod-icon.png', `/${buildIdentity.iconFile}`).replace('<title>Terminus</title>', `<title>${buildIdentity.productName}</title>`),
       generateBundle() { this.emitFile({ type: 'asset', fileName: 'release-identity.json', source: JSON.stringify(buildIdentity, null, 2) }) }
     },
     react(),

@@ -225,6 +225,17 @@ Terminals
   terminus terminal key <panelId> <key...>  keys: ${Object.keys(KEY_SEQUENCES).join(', ')}
   terminus panel close <panelId>
 
+Notepads (shared notes / plans / to-do list)
+  terminus notepad list
+  terminus notepad read <notepadId> [--tail N] [--raw] [--json]
+  terminus notepad write <notepadId> <text...> [--stdin]
+  terminus notepad append <notepadId> <text...> [--stdin]
+  terminus notepad open [--name N] [--content C]
+  terminus notepad update <notepadId> [--name N]
+  terminus notepad connect <notepadId> [--target NODE_ID]
+  terminus notepad disconnect <notepadId> [--target NODE_ID]
+  terminus notepad close <notepadId>
+
 Browsers
   terminus browser open [url] [--name N] [--provider chromium] [--width PX] [--height PX] [--proxy RULES|system|direct] [--user-agent UA]
   terminus browser list
@@ -557,6 +568,64 @@ async function runAndroid(parsed: Parsed) {
   }
 }
 
+async function runNotepad(parsed: Parsed) {
+  const [, action] = parsed.positionals;
+  const { flags } = parsed;
+  const notepadId = () => requireArg(parsed.positionals, 2, 'notepadId');
+
+  switch (action) {
+    case 'list':
+      return print(await call('notepad-list'));
+    case 'read': {
+      const id = notepadId();
+      const tail = intFlag(flags, 'tail');
+      const result = await call<{ id: string; title: string; content: string; totalLines: number }>('notepad-read', {
+        panelId: id,
+        tail
+      });
+      if (hasFlag(flags, 'raw')) {
+        process.stdout.write(result.content.endsWith('\n') ? result.content : `${result.content}\n`);
+        return;
+      }
+      return print(result);
+    }
+    case 'write': {
+      const id = notepadId();
+      const content = hasFlag(flags, 'stdin') ? readStdin() : textArg(parsed, 3, 'text');
+      return print(await call('notepad-write', { panelId: id, content }));
+    }
+    case 'append': {
+      const id = notepadId();
+      const content = hasFlag(flags, 'stdin') ? readStdin() : textArg(parsed, 3, 'text');
+      return print(await call('notepad-append', { panelId: id, content }));
+    }
+    case 'open':
+      return print(await call('notepad-create', {
+        name: flag(flags, 'name'),
+        content: flag(flags, 'content') || ''
+      }));
+    case 'update':
+      return print(await call('notepad-update', {
+        panelId: notepadId(),
+        name: flag(flags, 'name')
+      }));
+    case 'connect':
+      return print(await call('notepad-connect', {
+        notepadId: notepadId(),
+        targetNodeId: flag(flags, 'target')
+      }));
+    case 'disconnect':
+      return print(await call('notepad-disconnect', {
+        notepadId: notepadId(),
+        targetNodeId: flag(flags, 'target')
+      }));
+    case 'close':
+      return print(await call('close-panel', { panelId: notepadId() }));
+    default:
+      throw new UsageError(`Unknown notepad command: ${action ?? '(none)'}`);
+  }
+}
+
 function missionPatch(flags: Flags) {
   const patch: Record<string, unknown> = {};
   if (flag(flags, 'title') !== undefined) patch.title = flag(flags, 'title');
@@ -679,6 +748,8 @@ async function main(argv: string[]) {
     }
     case 'terminal':
       return runTerminal(parsed);
+    case 'notepad':
+      return runNotepad(parsed);
     case 'panel':
       if (parsed.positionals[1] !== 'close') throw new UsageError('Usage: terminus panel close <panelId>');
       return print(await call('close-panel', { panelId: requireArg(parsed.positionals, 2, 'panelId') }));

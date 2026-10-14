@@ -1,9 +1,9 @@
 // @see - https://www.electron.build/configuration/configuration
 {
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
-  "appId": "com.terminus.agent",
+  "appId": "com.terminus.app",
   "asar": true,
-  "productName": "Terminus Agent",
+  "productName": "Terminus",
   "directories": {
     "output": "release/${version}"
   },
@@ -25,7 +25,7 @@
       { "target": "dmg", "arch": ["arm64", "x64"] },
       { "target": "zip", "arch": ["arm64", "x64"] }
     ],
-    "artifactName": "Terminus-Agent-Mac-${version}-${arch}.${ext}"
+    "artifactName": "Terminus-Mac-${version}-${arch}.${ext}"
   },
   "win": {
     "target": [
@@ -36,7 +36,7 @@
         ]
       }
     ],
-    "artifactName": "Terminus-Agent-Windows-${version}-Setup.${ext}"
+    "artifactName": "Terminus-Windows-${version}-Setup.${ext}"
   },
   "nsis": {
     "oneClick": false,
@@ -48,6 +48,6 @@
     "target": [
       "AppImage"
     ],
-    "artifactName": "Terminus-Agent-Linux-${version}-${arch}.${ext}"
+    "artifactName": "Terminus-Linux-${version}-${arch}.${ext}"
   }
 }

@@ -7,15 +7,17 @@ import { AsciiLogo } from '../components/ui/AsciiLogo';
 import { Project } from '../utils/projectService';
 
 interface StartupScreenProps {
-  onNavigate?: (screen: 'startup' | 'projects' | 'settings' | 'workspace' | 'missions' | 'runtime' | 'agents') => void;
+  onNavigate?: (screen: 'startup' | 'projects' | 'settings' | 'workspace' | 'missions' | 'runtime' | 'agents' | 'usage') => void;
   recentProject: Project | null;
   historyCount: number;
   totalPanelsCount?: number;
+  totalTokens?: number;
   onOpenProject: (project: Project) => void;
   onSelectDirectory: () => void;
   activeProject?: Project | null;
   onCloseProject?: () => void;
   onNewProject?: () => void;
+  onOpenUsage?: () => void;
 }
 
 export const StartupScreen: React.FC<StartupScreenProps> = ({
@@ -23,11 +25,13 @@ export const StartupScreen: React.FC<StartupScreenProps> = ({
   recentProject,
   historyCount,
   totalPanelsCount = 0,
+  totalTokens = 0,
   onOpenProject,
   onSelectDirectory,
   activeProject,
   onCloseProject,
-  onNewProject
+  onNewProject,
+  onOpenUsage
 }) => {
   return (
     <div className="flex flex-col h-full overflow-hidden relative">
@@ -35,7 +39,7 @@ export const StartupScreen: React.FC<StartupScreenProps> = ({
       <Topbar
         activeTab="startup"
         onTabChange={onNavigate as any}
-        mode={activeProject ? 'workspace' : 'global'}
+        mode="global"
         totalPanelsCount={totalPanelsCount}
         activeProject={activeProject}
         onCloseProject={onCloseProject}
@@ -113,7 +117,7 @@ export const StartupScreen: React.FC<StartupScreenProps> = ({
         </div>
       </div>
 
-      <Statusbar activeProject={activeProject} onCloseProject={onCloseProject} />
+      <Statusbar activeProject={activeProject} onCloseProject={onCloseProject} totalTokens={totalTokens} onOpenUsage={onOpenUsage} />
     </div>
   );
 };

@@ -64,7 +64,10 @@ export class RuntimeSessionStore {
     const jsonSafe = JSON.parse(JSON.stringify(session, (_key, value) => (
       typeof value === 'number' && !Number.isFinite(value) ? 0 : value
     )));
-    return RuntimeSessionSchema.parse(jsonSafe) as RuntimeSession;
+    const parsed = RuntimeSessionSchema.parse(jsonSafe) as RuntimeSession;
+    return Array.isArray(parsed.layout)
+      ? { ...parsed, layout: migrateLayoutToPixels(parsed.layout) }
+      : parsed;
   }
 
   private writeDocumentSync(projectPath: string, session: RuntimeSession): void {
