@@ -1,4 +1,5 @@
 # Builds Terminus for Windows, macOS and Linux and publishes installers directly to GitHub Releases per channel.
+# Does not use actions/upload-artifact, avoiding GitHub Actions artifact storage quota limits.
 #
 #   push staging -> canary: GitHub pre-release vX.Y.Z-canary.N
 #   push main    -> stable: GitHub release vX.Y.Z
@@ -22,7 +23,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   version:
@@ -68,6 +69,17 @@ jobs:
             process.stdout.write(JSON.stringify(picked.length ? picked : all));
           ')
           echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
+      - name: Initialize GitHub Release
+        if: ${{ steps.resolve.outputs.publish == 'true' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.resolve.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.resolve.outputs.channel == 'canary' && format('Terminus {0} (canary)', steps.resolve.outputs.version) || format('Terminus {0}', steps.resolve.outputs.version) }}
+          prerelease: ${{ steps.resolve.outputs.channel == 'canary' }}
+          make_latest: ${{ steps.resolve.outputs.channel == 'stable' && 'true' || 'false' }}
+          generate_release_notes: true
 
   build:
     name: Build ${{ matrix.name }}
@@ -120,54 +132,20 @@ jobs:
           --config electron-builder.config.cjs
           --publish never
 
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+      - name: Publish ${{ matrix.name }} installers to GitHub Release
+        if: ${{ needs.version.outputs.publish == 'true' }}
+        uses: softprops/action-gh-release@v2
         with:
-          name: terminus-${{ matrix.name }}
-          if-no-files-found: error
-          retention-days: ${{ needs.version.outputs.publish == 'true' && 7 || 14 }}
-          path: |
+          tag_name: v${{ needs.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.version.outputs.channel == 'canary' && format('Terminus {0} (canary)', needs.version.outputs.version) || format('Terminus {0}', needs.version.outputs.version) }}
+          prerelease: ${{ needs.version.outputs.channel == 'canary' }}
+          make_latest: ${{ needs.version.outputs.channel == 'stable' && 'true' || 'false' }}
+          fail_on_unmatched_files: false
+          files: |
             release/${{ needs.version.outputs.version }}/*.exe
             release/${{ needs.version.outputs.version }}/*.dmg
             release/${{ needs.version.outputs.version }}/*.zip
             release/${{ needs.version.outputs.version }}/*.AppImage
             release/${{ needs.version.outputs.version }}/*.blockmap
             release/${{ needs.version.outputs.version }}/*.yml
-
-  publish:
-    name: Publish ${{ needs.version.outputs.channel }}
-    needs: [version, build]
-    if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main') && needs.version.outputs.publish == 'true' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-      CHANNEL: ${{ needs.version.outputs.channel }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist-release
-          pattern: terminus-*
-          merge-multiple: true
-
-      - name: List files
-        run: ls -la dist-release
-
-      - name: GitHub release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ env.VERSION }}
-          target_commitish: ${{ github.sha }}
-          name: ${{ env.CHANNEL == 'canary' && format('Terminus {0} (canary)', env.VERSION) || format('Terminus {0}', env.VERSION) }}
-          prerelease: ${{ env.CHANNEL == 'canary' }}
-          make_latest: ${{ env.CHANNEL == 'stable' && 'true' || 'false' }}
-          generate_release_notes: true
-          fail_on_unmatched_files: false
-          files: |
-            dist-release/*.exe
-            dist-release/*.dmg
-            dist-release/*.zip
-            dist-release/*.AppImage
-            dist-release/*.blockmap
-            dist-release/*.yml
