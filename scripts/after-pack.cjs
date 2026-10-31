@@ -3,9 +3,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 /**
- * Removes cross-platform / unused architecture binaries from unpacked node_modules
- * (such as onnxruntime-node and @huggingface/transformers) to significantly reduce
- * the final installer size without breaking runtime features.
+ * Recursively removes files matching a predicate inside a directory.
+ */
+function removeMatchingFiles(dir, predicate) {
+  if (!fs.existsSync(dir)) return;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const fullPath = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      removeMatchingFiles(fullPath, predicate);
+    } else if (predicate(fullPath, entry.name)) {
+      fs.rmSync(fullPath, { force: true });
+    }
+  }
+}
+
+/**
+ * Removes cross-platform / unused architecture binaries and debug symbols from
+ * unpacked node_modules (onnxruntime-node, node-pty, @huggingface/transformers)
+ * to drastically reduce the final installer size without breaking runtime features.
  */
 function pruneUnpackedBinaries(context) {
   const resourcesDir =
@@ -20,24 +35,45 @@ function pruneUnpackedBinaries(context) {
   const archMap = { 1: 'x64', 3: 'arm64' };
   const targetArch = archMap[context.arch] || process.arch;
 
-  // Prune onnxruntime-node/bin/napi-v3/<platform>/<arch> that don't match the current build target
-  const ortBinDir = path.join(unpackedNodeModules, 'onnxruntime-node', 'bin', 'napi-v3');
-  if (fs.existsSync(ortBinDir)) {
-    for (const platformDir of fs.readdirSync(ortBinDir)) {
-      const platformFull = path.join(ortBinDir, platformDir);
-      if (platformDir !== targetPlatform) {
-        fs.rmSync(platformFull, { recursive: true, force: true });
-        continue;
-      }
-      if (fs.statSync(platformFull).isDirectory()) {
-        for (const archDir of fs.readdirSync(platformFull)) {
-          if (archDir !== targetArch) {
-            fs.rmSync(path.join(platformFull, archDir), { recursive: true, force: true });
+  // 1. Prune onnxruntime-node/bin/napi-v*/<platform>/<arch> across all napi versions (e.g. napi-v3, napi-v6)
+  const ortBinRoot = path.join(unpackedNodeModules, 'onnxruntime-node', 'bin');
+  if (fs.existsSync(ortBinRoot)) {
+    for (const napiDir of fs.readdirSync(ortBinRoot)) {
+      const napiFull = path.join(ortBinRoot, napiDir);
+      if (!fs.statSync(napiFull).isDirectory()) continue;
+      for (const platformDir of fs.readdirSync(napiFull)) {
+        const platformFull = path.join(napiFull, platformDir);
+        if (platformDir !== targetPlatform) {
+          fs.rmSync(platformFull, { recursive: true, force: true });
+          continue;
+        }
+        if (fs.statSync(platformFull).isDirectory()) {
+          for (const archDir of fs.readdirSync(platformFull)) {
+            if (archDir !== targetArch) {
+              fs.rmSync(path.join(platformFull, archDir), { recursive: true, force: true });
+            }
           }
         }
       }
     }
   }
+
+  // 2. Prune node-pty/prebuilds/<platform>-<arch> that don't match the current build target
+  const ptyPrebuilds = path.join(unpackedNodeModules, 'node-pty', 'prebuilds');
+  if (fs.existsSync(ptyPrebuilds)) {
+    const expectedPrebuild = `${targetPlatform}-${targetArch}`;
+    for (const dirName of fs.readdirSync(ptyPrebuilds)) {
+      if (dirName !== expectedPrebuild) {
+        fs.rmSync(path.join(ptyPrebuilds, dirName), { recursive: true, force: true });
+      }
+    }
+  }
+
+  // 3. Remove any .pdb debug symbol files or .map files inside app.asar.unpacked
+  removeMatchingFiles(
+    path.join(resourcesDir, 'app.asar.unpacked'),
+    (_fullPath, name) => name.endsWith('.pdb') || name.endsWith('.map') || name.endsWith('.d.ts')
+  );
 }
 
 /**

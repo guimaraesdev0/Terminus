@@ -20,6 +20,13 @@
     "!**/*.map",
     "!**/*.d.ts",
     "!**/*.pdb",
+    "!**/node_modules/onnxruntime-web/**",
+    "!**/node_modules/@huggingface/transformers/src/**",
+    "!**/node_modules/@huggingface/transformers/types/**",
+    "!**/node_modules/@huggingface/transformers/dist/*.web.*",
+    "!**/node_modules/@huggingface/transformers/dist/*.mjs",
+    "!**/node_modules/node-pty/deps/**",
+    "!**/node_modules/node-pty/src/**",
     "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
     "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}"
   ],
