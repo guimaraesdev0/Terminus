@@ -18,7 +18,7 @@ export class OnboardingTerminal {
     if (!/^onboarding-[a-f0-9-]{36}$/i.test(id)) throw new Error('Invalid onboarding terminal id.');
     this.stop();
     const shell = process.platform === 'win32' ? 'powershell.exe' : process.env.SHELL || 'bash';
-    const terminal = this.spawn(shell, process.platform === 'win32' ? [] : ['-i'], {
+    const terminal = this.spawn(shell, process.platform === 'win32' ? [] : ['-il'], {
       name: 'xterm-256color', cwd: os.homedir(), env: this.environment(),
       cols: dimension(cols, 80, 500), rows: dimension(rows, 20, 200)
     });

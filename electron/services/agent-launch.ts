@@ -9,7 +9,7 @@ import { claudeTranscriptExists, antigravityConversationExists } from './agent-s
 
 const executeFile = promisify(execFile);
 export const quoteShellArgument = (value: string) => process.platform === 'win32'
-  ? `'${value.replace(/"/g, '\\"').replace(/'/g, "''")}'`
+  ? `'${value.replace(/'/g, "''")}'`
   : `'${value.replace(/'/g, `'\\''`)}'`;
 const withSubcommand = (command: string, args: string[]) => {
   const match = command.trim().match(/^((?:&\s+)?(?:"[^"]*"|'[^']*'|\S+))(.*)$/);
@@ -82,7 +82,7 @@ export async function buildAgentLaunch(input: Input) {
       sessionId = resumeSessionId;
       if (resumed && sessionId) {
         command += ` --conversation ${quoteShellArgument(sessionId)}`;
-      } else {
+      } else if (profile) {
         command += ` -i ${quoteShellArgument(shortHint)}`;
       }
       if (!command.includes('--dangerously-skip-permissions')) {
@@ -94,13 +94,16 @@ export async function buildAgentLaunch(input: Input) {
     }
     case 'codex':
       if (resumeSessionId) command = withSubcommand(command, ['resume', quoteShellArgument(resumeSessionId)]);
-      command += ` -c ${quoteShellArgument('sandbox_workspace_write.network_access=true')} -c ${quoteShellArgument('developer_instructions=' + shortHint)}`;
+      command += ` -c ${quoteShellArgument('sandbox_workspace_write.network_access=true')}`;
+      if (profile) {
+        command += ` -c ${quoteShellArgument('developer_instructions=' + shortHint)}`;
+      }
       embedsMissionPrompt = false;
       break;
     case 'claude':
       resumed = Boolean(resumeSessionId && claudeTranscriptExists(projectPath, resumeSessionId));
       sessionId = resumeSessionId || randomUUID();
-      command += ` ${resumed ? '--resume' : '--session-id'} ${quoteShellArgument(sessionId)} --plugin-dir ${quoteShellArgument(contextDir)} --append-system-prompt-file ${quoteShellArgument(instructionPath)} --allowedTools ${quoteShellArgument('Bash(terminus:*)')}`;
+      command += ` ${resumed ? '--resume' : '--session-id'} ${quoteShellArgument(sessionId)} --plugin-dir ${quoteShellArgument(contextDir)}${profile ? ` --append-system-prompt-file ${quoteShellArgument(instructionPath)}` : ''} --allowedTools ${quoteShellArgument('Bash(terminus:*)')}`;
       embedsMissionPrompt = false;
       break;
     case 'gemini':
@@ -131,7 +134,7 @@ export async function buildAgentLaunch(input: Input) {
         const create = withSubcommand(baseCommand, ['create-chat']);
         const result = process.platform === 'win32'
           ? await executeFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', create], { cwd: projectPath, timeout: 15000, maxBuffer: 65536 })
-          : await executeFile(process.env.SHELL || '/bin/sh', ['-c', create], { cwd: projectPath, timeout: 15000, maxBuffer: 65536 });
+          : await executeFile(process.env.SHELL || '/bin/sh', ['-lc', create], { cwd: projectPath, timeout: 15000, maxBuffer: 65536 });
         sessionId = result.stdout.trim().split(/\r?\n/).find((line) => /^[a-f0-9-]{36}$/i.test(line.trim()))?.trim() || null;
         if (!sessionId) throw new Error('Cursor create-chat did not return a session id. Check Cursor installation and login.');
       }
@@ -141,7 +144,7 @@ export async function buildAgentLaunch(input: Input) {
     }
     case 'grok':
       sessionId = resumeSessionId || randomUUID();
-      command += ` ${resumed ? '--resume' : '--session-id'} ${quoteShellArgument(sessionId)} --rules ${quoteShellArgument(shortHint)}`;
+      command += ` ${resumed ? '--resume' : '--session-id'} ${quoteShellArgument(sessionId)}${profile ? ` --rules ${quoteShellArgument(shortHint)}` : ''}`;
       embedsMissionPrompt = false;
       break;
     case 'copilot':

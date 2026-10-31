@@ -71,7 +71,10 @@ export interface HarvestedTokenStats {
   model?: string;
 }
 
-const normalizePath = (value: string) => path.resolve(value).replace(/[\\/]+$/, '').toLowerCase();
+const normalizePath = (value: string) => {
+  const resolved = path.resolve(value).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+};
 
 export class TokenUsageService {
   private activeNodes = new Map<string, ActiveNodeRegistration>();
@@ -506,6 +509,9 @@ export class TokenUsageService {
     this.inFlightHarvests.add(cacheKey);
 
     try {
+      if (!/^[A-Za-z0-9._-]+$/.test(sessionId)) {
+        return cached ? cached.stats : null;
+      }
       const stats = await new Promise<HarvestedTokenStats | null>((resolve) => {
         // Use exec for cross-platform/Windows shell resolution of npm wrappers
         exec(`opencode export "${sessionId}"`, {

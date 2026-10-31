@@ -151,6 +151,7 @@ export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, Termina
         theme: initialTerminalTheme,
         fontFamily: '"JetBrains Mono", "MesloLGS NF", "Fira Code", ui-monospace, SFMono-Regular, monospace',
         fontSize: 12,
+        scrollback: 1500,
         cursorBlink: true
       });
 

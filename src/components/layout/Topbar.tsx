@@ -4,6 +4,7 @@ import { Project } from '../../utils/projectService';
 import { MicIcon, SpeechWave } from './SpeechWave';
 import { UpdateBanner } from './UpdateBanner';
 import { useUpdateState } from '../../utils/updateState';
+import { API_CONFIG } from '../../domain/config';
 import { useI18n } from '../../i18n';
 
 export type RuntimeNodeType = 'terminal' | 'browser' | 'text' | 'notepad';
@@ -41,6 +42,7 @@ export const Topbar: React.FC<TopbarProps> = ({
 }) => {
   const { t } = useI18n();
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const resolvedTotalPanels = totalPanelsCount ?? activePanelsCount ?? 0;
   const runtimeState = resolvedTotalPanels > 0 ? 'running' : 'idle';
   const { updateInfo, isDismissed, dismissBanner, openNewsModal } = useUpdateState();
@@ -48,6 +50,11 @@ export const Topbar: React.FC<TopbarProps> = ({
   const addNode = (type: RuntimeNodeType, id?: string) => {
     onAddPanel?.(type, id);
     setDropdownOpen(false);
+  };
+
+  const openFeedback = (kind: 'bug' | 'suggestion' | 'portal') => {
+    void window.systemInfo.openFeedback(kind).catch(() => undefined);
+    setFeedbackOpen(false);
   };
 
   const navItem = (tab: AppTab, label: string) => {
@@ -147,21 +154,77 @@ export const Topbar: React.FC<TopbarProps> = ({
         </div>
 
         <div className="flex items-center gap-2 ml-4 shrink-0">
-          <button
-            onClick={() => openNewsModal()}
-            className={`h-[24px] px-2 flex items-center gap-1.5 border transition-colors cursor-pointer text-[9.5px] tracking-[0.14em] uppercase ${
-              updateInfo?.available
-                ? 'border-accent/40 bg-accent/15 text-accent hover:bg-accent/25 shadow-[0_0_8px_rgba(167,139,250,0.15)]'
-                : 'border-line-2 text-fg-mid hover:text-fg hover:border-line bg-transparent'
-            }`}
-            title={updateInfo?.available ? `Terminus v${updateInfo.latestVersion} update available` : 'Latest News & Releases'}
-          >
-            <span className="text-accent text-[11px]">◈</span>
-            <span>News</span>
-            {updateInfo?.available && (
-              <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse" />
+          {API_CONFIG.enableInAppNews && (
+            <button
+              onClick={() => openNewsModal()}
+              className={`h-[24px] px-2 flex items-center gap-1.5 border transition-colors cursor-pointer text-[9.5px] tracking-[0.14em] uppercase ${
+                updateInfo?.available
+                  ? 'border-accent/40 bg-accent/15 text-accent hover:bg-accent/25 shadow-[0_0_8px_rgba(167,139,250,0.15)]'
+                  : 'border-line-2 text-fg-mid hover:text-fg hover:border-line bg-transparent'
+              }`}
+              title={updateInfo?.available ? `Terminus v${updateInfo.latestVersion} update available` : 'Latest News & Releases'}
+            >
+              <span className="text-accent text-[11px]">◈</span>
+              <span>News</span>
+              {updateInfo?.available && (
+                <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse" />
+              )}
+            </button>
+          )}
+
+          <div className="relative">
+            <button
+              onClick={() => setFeedbackOpen(!feedbackOpen)}
+              className={`h-[24px] px-2 flex items-center gap-1.5 border transition-colors cursor-pointer text-[9.5px] tracking-[0.14em] uppercase ${
+                feedbackOpen
+                  ? 'border-accent bg-accent/10 text-accent'
+                  : 'border-line-2 text-fg-mid hover:text-fg hover:border-line bg-transparent'
+              }`}
+              title={t('feedback.title')}
+              aria-haspopup="menu"
+              aria-expanded={feedbackOpen}
+            >
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M5.5 2.5 4 1M10.5 2.5 12 1M3 6H1M15 6h-2M3.5 10 1.5 11M12.5 10l2 1" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+                <rect x="4" y="3.5" width="8" height="10" rx="4" stroke="currentColor" strokeWidth="1.2" />
+                <path d="M6 7h4M6 9.5h4M8 3.5v10" stroke="currentColor" strokeWidth="1" strokeLinecap="round" />
+              </svg>
+              <span>{t('feedback.title')}</span>
+            </button>
+
+            {feedbackOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-40 bg-transparent cursor-default"
+                  onClick={() => setFeedbackOpen(false)}
+                />
+                <div className="absolute right-0 top-full mt-1 z-50 min-w-[220px] border border-line bg-panel py-1.5 shadow-lg" role="menu">
+                  <button
+                    onClick={() => openFeedback('bug')}
+                    className="w-full bg-transparent px-3.5 py-2 text-left text-[10px] font-mono uppercase tracking-[0.08em] text-fg-mid transition-colors hover:bg-accent-ghost/20 hover:text-accent"
+                    role="menuitem"
+                  >
+                    {t('feedback.menuBug')}
+                  </button>
+                  <button
+                    onClick={() => openFeedback('suggestion')}
+                    className="w-full bg-transparent px-3.5 py-2 text-left text-[10px] font-mono uppercase tracking-[0.08em] text-fg-mid transition-colors hover:bg-accent-ghost/20 hover:text-accent"
+                    role="menuitem"
+                  >
+                    {t('feedback.menuSuggestion')}
+                  </button>
+                  <div className="my-1 h-px bg-line" />
+                  <button
+                    onClick={() => openFeedback('portal')}
+                    className="w-full bg-transparent px-3.5 py-2 text-left text-[10px] font-mono uppercase tracking-[0.08em] text-fg-dim transition-colors hover:bg-accent-ghost/20 hover:text-fg"
+                    role="menuitem"
+                  >
+                    {t('feedback.menuPortal')}
+                  </button>
+                </div>
+              </>
             )}
-          </button>
+          </div>
         </div>
       </div>
 

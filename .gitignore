@@ -77,3 +77,10 @@ crashpad/
 
 # Video projects (dev only)
 videos/
+
+# Internal dev plans and non-harness skill files
+*_PLAN.md
+*PLAN*.md
+skill/*
+!skill/terminus/
+skill/terminus/references/providers.md

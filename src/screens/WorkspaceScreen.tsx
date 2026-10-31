@@ -24,6 +24,7 @@ import { Select } from '../components/ui/Select';
 import type {
   RuntimeCanvasItem,
   RuntimeConnection,
+  RuntimeConnectionSide,
   RuntimeSession
 } from '../domain/runtime';
 import {
@@ -49,10 +50,10 @@ export type { RuntimeCanvasItem, RuntimeConnection };
 
 interface ConnectionDraft {
   fromId: string;
+  fromSide?: RuntimeConnectionSide;
+  fromRatio?: number;
   x: number;
   y: number;
-  velocityX: number;
-  velocityY: number;
 }
 
 interface SelectionRect {
@@ -78,8 +79,8 @@ interface WorkspaceScreenProps {
   onCloseProject?: () => void;
 }
 
-const CANVAS_WIDTH = 200000;
-const CANVAS_HEIGHT = 200000;
+const CANVAS_WIDTH = 24000;
+const CANVAS_HEIGHT = 24000;
 const PANEL_NODE_WIDTH = 620;
 const PANEL_NODE_HEIGHT = 360;
 const PANEL_COLUMN_WIDTH = PANEL_NODE_WIDTH / 3;
@@ -175,7 +176,47 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const [agentConfigBusy, setAgentConfigBusy] = useState(false);
   const [agentConfigError, setAgentConfigError] = useState<string | null>(null);
   const [isDraggingNode, setIsDraggingNode] = useState(false);
+  const [draggingNodeIds, setDraggingNodeIds] = useState<string[]>([]);
+  const [activeFlowNodeIds, setActiveFlowNodeIds] = useState<string[]>([]);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const flowTimersRef = useRef<Map<string, number>>(new Map());
+  const connectionsRef = useRef<RuntimeConnection[]>(session.connections || []);
+
+  useEffect(() => {
+    connectionsRef.current = session.connections || [];
+  }, [session.connections]);
+
+  useEffect(() => {
+    const timers = flowTimersRef.current;
+    const handleShellActivity = (_event: unknown, payload: { id?: string }) => {
+      const panelId = payload?.id;
+      if (!panelId) return;
+      const hasConnection = connectionsRef.current.some(
+        (c) => c.fromId === panelId || c.toId === panelId
+      );
+      if (!hasConnection) return;
+
+      const prevTimer = timers.get(panelId);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+      } else {
+        setActiveFlowNodeIds((prev) => (prev.includes(panelId) ? prev : [...prev, panelId]));
+      }
+
+      const nextTimer = window.setTimeout(() => {
+        timers.delete(panelId);
+        setActiveFlowNodeIds((prev) => prev.filter((id) => id !== panelId));
+      }, 1800);
+      timers.set(panelId, nextTimer);
+    };
+
+    window.ipcRenderer.on('shell-data', handleShellActivity);
+    return () => {
+      window.ipcRenderer.off('shell-data', handleShellActivity);
+      timers.forEach((timerId) => window.clearTimeout(timerId));
+      timers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -201,16 +242,6 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     error: string | null;
   } | null>(null);
   const panDragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
-  const draftMotionRef = useRef<{
-    x: number;
-    y: number;
-    targetX: number;
-    targetY: number;
-    velocityX: number;
-    velocityY: number;
-    time: number;
-  } | null>(null);
-  const draftAnimationRef = useRef<number | null>(null);
   const connectionDragRef = useRef<{ startClientX: number; startClientY: number; moved: boolean } | null>(null);
 
   useEffect(() => {
@@ -356,11 +387,6 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     }
   };
 
-  useEffect(() => () => {
-    if (draftAnimationRef.current !== null) {
-      cancelAnimationFrame(draftAnimationRef.current);
-    }
-  }, []);
 
   const canvasItems = session.canvasItems || [];
   const connections = session.connections || [];
@@ -513,14 +539,31 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       return item;
     });
 
-    if (hasCorruptedLayout || hasCorruptedItems) {
+    let hasDuplicateConnections = false;
+    const seenPairs = new Set<string>();
+    const sanitizedConnections = (session.connections || []).filter((conn) => {
+      if (!conn.fromId || !conn.toId || conn.fromId === conn.toId) {
+        hasDuplicateConnections = true;
+        return false;
+      }
+      const pairKey = [conn.fromId, conn.toId].sort().join('::');
+      if (seenPairs.has(pairKey)) {
+        hasDuplicateConnections = true;
+        return false;
+      }
+      seenPairs.add(pairKey);
+      return true;
+    });
+
+    if (hasCorruptedLayout || hasCorruptedItems || hasDuplicateConnections) {
       patchSession((current) => ({
         ...current,
         layout: hasCorruptedLayout ? sanitizedLayout : current.layout,
-        canvasItems: hasCorruptedItems ? sanitizedItems : current.canvasItems
+        canvasItems: hasCorruptedItems ? sanitizedItems : current.canvasItems,
+        connections: hasDuplicateConnections ? sanitizedConnections : current.connections
       }));
     }
-  }, [session.layout, session.canvasItems, patchSession]);
+  }, [session.layout, session.canvasItems, session.connections, patchSession]);
 
   const centerInViewport = () => {
     const viewport = canvasViewportRef.current;
@@ -1016,19 +1059,39 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     });
   };
 
-  const createConnection = (fromId: string, toId: string) => {
+  const createConnection = (
+    fromId: string,
+    toId: string,
+    fromSide?: RuntimeConnectionSide,
+    toSide?: RuntimeConnectionSide,
+    fromRatio?: number,
+    toRatio?: number
+  ) => {
+    if (!fromId || !toId || fromId === toId) return;
     const shortId = Math.random().toString(36).substring(2, 8);
-    patchSession((current) => ({
-      ...current,
-      connections: [
-        ...(current.connections || []),
-        {
-          id: `edge-${shortId}`,
-          fromId,
-          toId
-        }
-      ]
-    }));
+    patchSession((current) => {
+      const existingConnections = current.connections || [];
+      const alreadyConnected = existingConnections.some(
+        (c) => (c.fromId === fromId && c.toId === toId) || (c.fromId === toId && c.toId === fromId)
+      );
+      if (alreadyConnected) return current;
+
+      return {
+        ...current,
+        connections: [
+          ...existingConnections,
+          {
+            id: `edge-${shortId}`,
+            fromId,
+            toId,
+            fromSide,
+            toSide,
+            fromRatio,
+            toRatio
+          }
+        ]
+      };
+    });
   };
 
   const removeConnection = (connectionId: string) => {
@@ -1051,101 +1114,85 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     };
   };
 
-  const startConnectionDrag = (e: React.PointerEvent, fromId: string, frame: { x: number; y: number; w: number; h: number }) => {
+  const getSideAnchorPoint = (
+    frame: { x: number; y: number; w: number; h: number },
+    side: RuntimeConnectionSide,
+    ratio = 0.5,
+    offset = 0
+  ) => {
+    const r = clamp(ratio, 0.05, 0.95);
+    switch (side) {
+      case 'top':
+        return { x: frame.x + frame.w * r + offset, y: frame.y };
+      case 'bottom':
+        return { x: frame.x + frame.w * r + offset, y: frame.y + frame.h };
+      case 'left':
+        return { x: frame.x, y: frame.y + frame.h * r + offset };
+      case 'right':
+        return { x: frame.x + frame.w, y: frame.y + frame.h * r + offset };
+    }
+  };
+
+  const startConnectionDrag = (
+    e: React.PointerEvent,
+    fromId: string,
+    frame: { x: number; y: number; w: number; h: number },
+    fromSide: RuntimeConnectionSide = 'right',
+    fromRatio = 0.5
+  ) => {
     e.preventDefault();
     e.stopPropagation();
 
     dragCleanupRef.current?.();
 
-    if (draftAnimationRef.current !== null) {
-      cancelAnimationFrame(draftAnimationRef.current);
-      draftAnimationRef.current = null;
+    const handleElement = e.currentTarget as HTMLElement | null;
+    const pointerId = e.pointerId;
+    try {
+      handleElement?.setPointerCapture(pointerId);
+    } catch {
+      // Ignore if pointer capture is unavailable
     }
 
-    const startPoint = {
-      x: frame.x + frame.w,
-      y: frame.y + frame.h / 2
-    };
-    const now = performance.now();
-    draftMotionRef.current = {
-      ...startPoint,
-      targetX: startPoint.x,
-      targetY: startPoint.y,
-      velocityX: 0,
-      velocityY: 0,
-      time: now
-    };
+    const startPoint = getSideAnchorPoint(frame, fromSide, fromRatio);
     connectionDragRef.current = {
       startClientX: e.clientX,
       startClientY: e.clientY,
       moved: false
     };
-    setConnectionDraft({ fromId, ...startPoint, velocityX: 0, velocityY: 0 });
-
-    const animateDraft = () => {
-      const state = draftMotionRef.current;
-      if (!state) {
-        draftAnimationRef.current = null;
-        return;
-      }
-
-      const frameTime = performance.now();
-      const delta = clamp((frameTime - state.time) / 16, 0.5, 2);
-      const spring = 0.16 * delta;
-      const damping = Math.pow(0.72, delta);
-      const gravity = 0.72 * delta;
-
-      const nextVelocityX = (state.velocityX + (state.targetX - state.x) * spring) * damping;
-      const nextVelocityY = (state.velocityY + (state.targetY - state.y) * spring + gravity) * damping;
-      const nextX = state.x + nextVelocityX * delta;
-      const nextY = state.y + nextVelocityY * delta;
-
-      draftMotionRef.current = {
-        ...state,
-        x: nextX,
-        y: nextY,
-        velocityX: nextVelocityX,
-        velocityY: nextVelocityY,
-        time: frameTime
-      };
-
-      setConnectionDraft({
-        fromId,
-        x: nextX,
-        y: nextY,
-        velocityX: nextVelocityX,
-        velocityY: nextVelocityY
-      });
-
-      draftAnimationRef.current = requestAnimationFrame(animateDraft);
-    };
-
-    draftAnimationRef.current = requestAnimationFrame(animateDraft);
+    setConnectionDraft({
+      fromId,
+      fromSide,
+      fromRatio,
+      x: startPoint.x,
+      y: startPoint.y
+    });
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const nextPoint = clientToCanvasPoint(moveEvent.clientX, moveEvent.clientY);
       const drag = connectionDragRef.current;
-      if (drag && Math.hypot(moveEvent.clientX - drag.startClientX, moveEvent.clientY - drag.startClientY) > 8) {
+      if (drag && Math.hypot(moveEvent.clientX - drag.startClientX, moveEvent.clientY - drag.startClientY) > 6) {
         drag.moved = true;
       }
 
-      if (draftMotionRef.current) {
-        draftMotionRef.current = {
-          ...draftMotionRef.current,
-          targetX: nextPoint.x,
-          targetY: nextPoint.y
-        };
-      }
+      setConnectionDraft({
+        fromId,
+        fromSide,
+        fromRatio,
+        x: nextPoint.x,
+        y: nextPoint.y
+      });
     };
 
     const cleanup = () => {
-      setConnectionDraft(null);
-      draftMotionRef.current = null;
-      connectionDragRef.current = null;
-      if (draftAnimationRef.current !== null) {
-        cancelAnimationFrame(draftAnimationRef.current);
-        draftAnimationRef.current = null;
+      try {
+        if (handleElement?.hasPointerCapture(pointerId)) {
+          handleElement.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // Ignore if pointer capture was already released
       }
+      setConnectionDraft(null);
+      connectionDragRef.current = null;
       document.removeEventListener('pointermove', handlePointerMove);
       document.removeEventListener('pointerup', handlePointerUp);
       document.removeEventListener('pointercancel', cleanup);
@@ -1154,14 +1201,60 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     };
 
     const handlePointerUp = (upEvent: PointerEvent) => {
-      const target = document
-        .elementFromPoint(upEvent.clientX, upEvent.clientY)
-        ?.closest('.runtime-canvas-node') as HTMLElement | null;
-      const toId = target?.dataset.panelId;
+      const elAtPoint = document.elementFromPoint(upEvent.clientX, upEvent.clientY);
+      const handleTarget = elAtPoint?.closest('.runtime-connect-handle') as HTMLElement | null;
+      const nodeTarget = elAtPoint?.closest('.runtime-canvas-node') as HTMLElement | null;
+      const dropCanvas = clientToCanvasPoint(upEvent.clientX, upEvent.clientY);
+      let toId = handleTarget?.dataset.panelId || nodeTarget?.dataset.panelId;
+
+      if (!toId) {
+        const hitPanel = [...panelFrames]
+          .sort((a, b) => getNodeLayer(b.panel.id) - getNodeLayer(a.panel.id))
+          .find(({ panel: p, frame: f }) => (
+            p.id !== fromId &&
+            dropCanvas.x >= f.x &&
+            dropCanvas.x <= f.x + f.w &&
+            dropCanvas.y >= f.y &&
+            dropCanvas.y <= f.y + f.h
+          ));
+        if (hitPanel) {
+          toId = hitPanel.panel.id;
+        }
+      }
+
       const didMove = connectionDragRef.current?.moved ?? false;
 
-      if (didMove && toId) {
-        createConnection(fromId, toId);
+      if (didMove && toId && toId !== fromId) {
+        const toFrame = panelFrameById.get(toId);
+        let toSide: RuntimeConnectionSide = 'left';
+        let toRatio = 0.5;
+
+        if (handleTarget?.dataset.side && handleTarget?.dataset.panelId === toId) {
+          toSide = handleTarget.dataset.side as RuntimeConnectionSide;
+          toRatio = 0.5;
+        } else if (toFrame) {
+          const distTop = Math.abs(dropCanvas.y - toFrame.y);
+          const distBottom = Math.abs(dropCanvas.y - (toFrame.y + toFrame.h));
+          const distLeft = Math.abs(dropCanvas.x - toFrame.x);
+          const distRight = Math.abs(dropCanvas.x - (toFrame.x + toFrame.w));
+
+          const minDist = Math.min(distTop, distBottom, distLeft, distRight);
+          if (minDist === distTop) {
+            toSide = 'top';
+            toRatio = clamp((dropCanvas.x - toFrame.x) / toFrame.w, 0.05, 0.95);
+          } else if (minDist === distBottom) {
+            toSide = 'bottom';
+            toRatio = clamp((dropCanvas.x - toFrame.x) / toFrame.w, 0.05, 0.95);
+          } else if (minDist === distLeft) {
+            toSide = 'left';
+            toRatio = clamp((dropCanvas.y - toFrame.y) / toFrame.h, 0.05, 0.95);
+          } else {
+            toSide = 'right';
+            toRatio = clamp((dropCanvas.y - toFrame.y) / toFrame.h, 0.05, 0.95);
+          }
+        }
+
+        createConnection(fromId, toId, fromSide, toSide, fromRatio, toRatio);
       }
 
       cleanup();
@@ -1204,6 +1297,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const currentZoom = Number.isFinite(zoom) && zoom > 0.05 ? zoom : 1;
 
     setIsDraggingNode(true);
+    setDraggingNodeIds([...dragPanelIds, ...dragItemIds]);
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const deltaX = (moveEvent.clientX - startX) / currentZoom;
@@ -1240,6 +1334,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       document.removeEventListener('pointercancel', cleanup);
       window.removeEventListener('blur', cleanup);
       setIsDraggingNode(false);
+      setDraggingNodeIds([]);
       dragCleanupRef.current = null;
     };
 
@@ -1282,6 +1377,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       .map(({ panel: framePanel, frame }) => ({ panel: framePanel, frame }));
 
     setIsDraggingNode(true);
+    setDraggingNodeIds([...dragPanelIds, ...dragItemIds]);
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const deltaX = (moveEvent.clientX - startX) / currentZoom;
@@ -1320,6 +1416,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       document.removeEventListener('pointercancel', cleanup);
       window.removeEventListener('blur', cleanup);
       setIsDraggingNode(false);
+      setDraggingNodeIds([]);
       dragCleanupRef.current = null;
     };
 
@@ -1389,7 +1486,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     if (e.button !== 0) return;
     setAddNodeMenu(null);
 
-    if (e.ctrlKey) {
+    const isMac = (window as any).sysInfo?.platform === 'darwin';
+    if (isMac ? e.metaKey : (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       const start = clientToCanvasPoint(e.clientX, e.clientY);
       setSelectionRect({ startX: start.x, startY: start.y, x: start.x, y: start.y, w: 0, h: 0 });
@@ -1549,7 +1647,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     if (!viewport) return;
 
     const handleWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey) return;
+      if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
 
       const { zoom: currentZoom, pan: currentPan } = zoomViewRef.current;
@@ -1760,51 +1858,95 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
         y1: from.y + 62 + offset,
         x2: from.x + from.w,
         y2: from.y + 118 + offset,
-        width: 130 + (connectionIndex % 3) * 34
+        width: 130 + (connectionIndex % 3) * 34,
+        fromSide: connection.fromSide || ('right' as RuntimeConnectionSide),
+        toSide: connection.toSide || ('right' as RuntimeConnectionSide)
       };
     }
 
-    const offset = ((connectionIndex % 5) - 2) * 12;
-    const fromCenter = { x: from.x + from.w / 2, y: from.y + from.h / 2 };
-    const toCenter = { x: to.x + to.w / 2, y: to.y + to.h / 2 };
-    const fromAnchor = getBestAnchor(from, toCenter, offset);
-    const toAnchor = getBestAnchor(to, fromCenter, -offset);
+    const offset = ((connectionIndex % 5) - 2) * 8;
+
+    let x1: number;
+    let y1: number;
+    let fromSide: RuntimeConnectionSide;
+
+    if (connection.fromSide) {
+      fromSide = connection.fromSide;
+      const pt = getSideAnchorPoint(from, fromSide, connection.fromRatio ?? 0.5, fromSide === 'top' || fromSide === 'bottom' ? offset : 0);
+      x1 = pt.x;
+      y1 = pt.y;
+    } else {
+      const toCenter = { x: to.x + to.w / 2, y: to.y + to.h / 2 };
+      const best = getBestAnchor(from, toCenter, offset);
+      x1 = best.x;
+      y1 = best.y;
+      fromSide = best.side as RuntimeConnectionSide;
+    }
+
+    let x2: number;
+    let y2: number;
+    let toSide: RuntimeConnectionSide;
+
+    if (connection.toSide) {
+      toSide = connection.toSide;
+      const pt = getSideAnchorPoint(to, toSide, connection.toRatio ?? 0.5, toSide === 'top' || toSide === 'bottom' ? -offset : 0);
+      x2 = pt.x;
+      y2 = pt.y;
+    } else {
+      const fromCenter = { x: from.x + from.w / 2, y: from.y + from.h / 2 };
+      const best = getBestAnchor(to, fromCenter, -offset);
+      x2 = best.x;
+      y2 = best.y;
+      toSide = best.side as RuntimeConnectionSide;
+    }
 
     return {
       loop: false,
-      x1: fromAnchor.x,
-      y1: fromAnchor.y,
-      x2: toAnchor.x,
-      y2: toAnchor.y
+      x1,
+      y1,
+      x2,
+      y2,
+      fromSide,
+      toSide
     };
   };
 
-  const getRopePathBetweenPoints = (x1: number, y1: number, x2: number, y2: number) => {
-    const distance = Math.hypot(x2 - x1, y2 - y1);
-    const sag = clamp(distance * 0.14, 28, 170);
-    const tension = clamp(Math.abs(x2 - x1) * 0.35, 80, 260);
-    const direction = x2 >= x1 ? 1 : -1;
-
-    return `M ${x1} ${y1} C ${x1 + tension * direction} ${y1 + sag}, ${x2 - tension * direction} ${y2 + sag}, ${x2} ${y2}`;
-  };
-
-  const getElasticRopePathBetweenPoints = (
+  const getRopePathBetweenPoints = (
     x1: number,
     y1: number,
     x2: number,
     y2: number,
-    velocityX: number,
-    velocityY: number
+    fromSide: RuntimeConnectionSide = 'right',
+    toSide: RuntimeConnectionSide = 'left'
   ) => {
-    const distance = Math.hypot(x2 - x1, y2 - y1);
-    const speed = Math.hypot(velocityX, velocityY);
-    const sag = clamp(distance * 0.18 + speed * 0.55, 34, 240);
-    const tension = clamp(Math.abs(x2 - x1) * 0.36, 88, 290);
-    const direction = x2 >= x1 ? 1 : -1;
-    const lateralLag = clamp(-velocityX * 0.42, -150, 150);
-    const verticalLag = clamp(-velocityY * 0.36, -110, 110);
+    const dx = Math.abs(x2 - x1);
+    const dy = Math.abs(y2 - y1);
 
-    return `M ${x1} ${y1} C ${x1 + tension * direction + lateralLag * 0.35} ${y1 + sag + verticalLag * 0.55}, ${x2 - tension * direction + lateralLag} ${y2 + sag + verticalLag}, ${x2} ${y2}`;
+    const getControlPoint = (
+      px: number,
+      py: number,
+      side: RuntimeConnectionSide,
+      distX: number,
+      distY: number
+    ) => {
+      const offsetH = Math.max(32, Math.min(distX * 0.5, 180));
+      const offsetV = Math.max(32, Math.min(distY * 0.5, 180));
+      switch (side) {
+        case 'right':
+          return { x: px + offsetH, y: py };
+        case 'left':
+          return { x: px - offsetH, y: py };
+        case 'bottom':
+          return { x: px, y: py + offsetV };
+        case 'top':
+          return { x: px, y: py - offsetV };
+      }
+    };
+
+    const cp1 = getControlPoint(x1, y1, fromSide, dx, dy);
+    const cp2 = getControlPoint(x2, y2, toSide, dx, dy);
+
+    return `M ${x1} ${y1} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${x2} ${y2}`;
   };
 
   const getRopePath = (connection: RuntimeConnection, connectionIndex: number) => {
@@ -1816,7 +1958,14 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       return `M ${anchors.x1} ${anchors.y1} C ${anchors.x1 + loopWidth} ${anchors.y1 - 26}, ${anchors.x2 + loopWidth} ${anchors.y2 + 74}, ${anchors.x2} ${anchors.y2}`;
     }
 
-    return getRopePathBetweenPoints(anchors.x1, anchors.y1, anchors.x2, anchors.y2);
+    return getRopePathBetweenPoints(
+      anchors.x1,
+      anchors.y1,
+      anchors.x2,
+      anchors.y2,
+      anchors.fromSide,
+      anchors.toSide
+    );
   };
 
   const getDraftPath = () => {
@@ -1825,13 +1974,26 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const frame = panelFrameById.get(connectionDraft.fromId);
     if (!frame) return null;
 
-    return getElasticRopePathBetweenPoints(
-      frame.x + frame.w,
-      frame.y + frame.h / 2,
+    const fromSide = connectionDraft.fromSide || 'right';
+    const fromRatio = connectionDraft.fromRatio ?? 0.5;
+    const origin = getSideAnchorPoint(frame, fromSide, fromRatio);
+
+    const dx = connectionDraft.x - origin.x;
+    const dy = connectionDraft.y - origin.y;
+    let draftToSide: RuntimeConnectionSide;
+    if (fromSide === 'top' || fromSide === 'bottom') {
+      draftToSide = dy < 0 ? 'bottom' : 'top';
+    } else {
+      draftToSide = dx >= 0 ? 'left' : 'right';
+    }
+
+    return getRopePathBetweenPoints(
+      origin.x,
+      origin.y,
       connectionDraft.x,
       connectionDraft.y,
-      connectionDraft.velocityX,
-      connectionDraft.velocityY
+      fromSide,
+      draftToSide
     );
   };
 
@@ -1929,7 +2091,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
         onContextMenu={handleCanvasContextMenu}
       >
         <div
-          className="absolute left-0 top-0 runtime-canvas-surface"
+          className={`absolute left-0 top-0 runtime-canvas-surface ${isDraggingNode ? 'is-interacting' : ''} ${connectionDraft ? 'is-connecting' : ''}`}
           style={{
             width: CANVAS_WIDTH,
             height: CANVAS_HEIGHT,
@@ -1942,6 +2104,12 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
               const path = getRopePath(connection, index);
               const anchors = getConnectionAnchors(connection, index);
               if (!path) return null;
+
+              const isFlowing =
+                draggingNodeIds.includes(connection.fromId) ||
+                draggingNodeIds.includes(connection.toId) ||
+                activeFlowNodeIds.includes(connection.fromId) ||
+                activeFlowNodeIds.includes(connection.toId);
 
               return (
                 <g key={connection.id}>
@@ -1966,25 +2134,56 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                     strokeLinecap="round"
                   />
                   <path
-                    className="runtime-rope"
+                    className={`runtime-rope ${isFlowing ? 'is-flowing' : ''}`}
                     d={path}
                     fill="none"
-                    stroke="color-mix(in srgb, var(--theme-accent) 58%, var(--theme-fg-mid) 42%)"
-                    strokeOpacity="0.92"
-                    strokeWidth="2.15"
+                    stroke={
+                      isFlowing
+                        ? 'color-mix(in srgb, var(--theme-accent) 42%, var(--theme-panel) 58%)'
+                        : 'color-mix(in srgb, var(--theme-accent) 58%, var(--theme-fg-mid) 42%)'
+                    }
+                    strokeOpacity={isFlowing ? '0.88' : '0.92'}
+                    strokeWidth={isFlowing ? '2.4' : '2.15'}
                     strokeLinecap="round"
                   />
-                  <path
-                    d={path}
-                    fill="none"
-                    stroke="rgba(255,255,255,0.28)"
-                    strokeWidth="0.7"
-                    strokeLinecap="round"
-                  />
+                  {isFlowing ? (
+                    <path
+                      className="runtime-rope-stripe"
+                      d={path}
+                      fill="none"
+                      stroke="color-mix(in srgb, var(--theme-accent) 70%, white 30%)"
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                    />
+                  ) : (
+                    <path
+                      d={path}
+                      fill="none"
+                      stroke="rgba(255,255,255,0.28)"
+                      strokeWidth="0.7"
+                      strokeLinecap="round"
+                    />
+                  )}
                   {anchors && (
                     <>
-                      <circle cx={anchors.x1} cy={anchors.y1} r="4" fill="var(--theme-panel)" stroke="var(--theme-accent)" strokeWidth="1.2" />
-                      <circle cx={anchors.x2} cy={anchors.y2} r="4" fill="var(--theme-panel)" stroke="var(--theme-accent)" strokeWidth="1.2" />
+                      <circle
+                        cx={anchors.x1}
+                        cy={anchors.y1}
+                        r={isFlowing ? '4.6' : '4'}
+                        fill={isFlowing ? 'var(--theme-accent)' : 'var(--theme-panel)'}
+                        stroke="var(--theme-accent)"
+                        strokeWidth="1.2"
+                        className={isFlowing ? 'runtime-rope-anchor-active' : undefined}
+                      />
+                      <circle
+                        cx={anchors.x2}
+                        cy={anchors.y2}
+                        r={isFlowing ? '4.6' : '4'}
+                        fill={isFlowing ? 'var(--theme-accent)' : 'var(--theme-panel)'}
+                        stroke="var(--theme-accent)"
+                        strokeWidth="1.2"
+                        className={isFlowing ? 'runtime-rope-anchor-active' : undefined}
+                      />
                     </>
                   )}
                 </g>
@@ -2004,11 +2203,19 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                     strokeLinecap="round"
                   />
                   <path
+                    className="runtime-rope"
                     d={draftPath}
                     fill="none"
-                    stroke="var(--theme-accent)"
-                    strokeOpacity="0.78"
-                    strokeWidth="2"
+                    stroke="color-mix(in srgb, var(--theme-accent) 58%, var(--theme-fg-mid) 42%)"
+                    strokeOpacity="0.92"
+                    strokeWidth="2.15"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d={draftPath}
+                    fill="none"
+                    stroke="rgba(255,255,255,0.28)"
+                    strokeWidth="0.7"
                     strokeLinecap="round"
                   />
                 </g>
@@ -2156,19 +2363,35 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
               onPointerDownCapture={(e) => startPanelDrag(e, panel)}
               onContextMenu={(e) => handleContextMenu(e, panel.id, 'panel')}
             >
-              <button
-                type="button"
-                title={`Drag to connect from ${panel.name}`}
-                data-panel-id={panel.id}
-                className={`runtime-connect-handle absolute top-1/2 -right-[18px] z-30 h-[22px] w-[22px] -translate-y-1/2 border bg-panel text-[12px] leading-none flex items-center justify-center cursor-crosshair ${
-                  connectionDraft?.fromId === panel.id
-                    ? 'border-accent text-accent bg-accent/10'
-                    : 'border-line-2 text-fg-mid hover:border-accent hover:text-accent'
-                }`}
-                onPointerDown={(event) => {
-                  startConnectionDrag(event, panel.id, frame);
-                }}
-              />
+              {(['top', 'right', 'bottom', 'left'] as const).map((side) => {
+                const isDraftSource = connectionDraft?.fromId === panel.id && connectionDraft?.fromSide === side;
+                const positionClass =
+                  side === 'top'
+                    ? 'top-0 left-1/2 -translate-x-1/2 -translate-y-1/2'
+                    : side === 'bottom'
+                      ? 'bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2'
+                      : side === 'left'
+                        ? 'left-0 top-1/2 -translate-x-1/2 -translate-y-1/2'
+                        : 'right-0 top-1/2 translate-x-1/2 -translate-y-1/2';
+
+                return (
+                  <button
+                    key={side}
+                    type="button"
+                    title={`Drag to connect from ${panel.name} (${side})`}
+                    data-panel-id={panel.id}
+                    data-side={side}
+                    className={`runtime-connect-handle absolute ${positionClass} z-[230] h-[20px] w-[20px] border bg-panel text-[12px] leading-none flex items-center justify-center cursor-crosshair transition-transform ${
+                      isDraftSource
+                        ? 'border-accent text-accent bg-accent/20 scale-110'
+                        : 'border-line-2 text-fg-mid hover:border-accent hover:text-accent hover:scale-110'
+                    }`}
+                    onPointerDown={(event) => {
+                      startConnectionDrag(event, panel.id, frame, side, 0.5);
+                    }}
+                  />
+                );
+              })}
               {panel.type === 'notepad' ? (
                 <NotepadPanel
                   panel={panel}

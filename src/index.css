@@ -328,7 +328,21 @@ body,
 
 .runtime-canvas-surface {
   transition: transform 80ms ease-out;
+}
+
+.runtime-canvas-surface.is-interacting {
   will-change: transform;
+}
+
+.runtime-canvas-surface.is-interacting webview,
+.runtime-canvas-surface.is-connecting webview {
+  pointer-events: none !important;
+}
+
+.runtime-canvas-surface.is-interacting .panel-browser-overlay,
+.runtime-canvas-surface.is-connecting .panel-browser-overlay {
+  display: block !important;
+  pointer-events: auto;
 }
 
 .runtime-canvas-item {
@@ -448,6 +462,33 @@ body,
 
 .runtime-rope {
   vector-effect: non-scaling-stroke;
+  transition: stroke 180ms ease, stroke-width 180ms ease, stroke-opacity 180ms ease;
+}
+
+.runtime-rope.is-flowing {
+  stroke: var(--theme-accent);
+  stroke-opacity: 0.98;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--theme-accent) 65%, transparent));
+}
+
+.runtime-rope-stripe {
+  vector-effect: non-scaling-stroke;
+  stroke-dasharray: 10 14;
+  animation: runtime-rope-stripe-flow 0.65s linear infinite;
+  filter: drop-shadow(0 0 5px var(--theme-accent));
+}
+
+@keyframes runtime-rope-stripe-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.runtime-rope-anchor-active {
+  filter: drop-shadow(0 0 6px var(--theme-accent));
 }
 
 .runtime-rope-hit {

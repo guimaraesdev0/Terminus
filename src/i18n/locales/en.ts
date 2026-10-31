@@ -284,6 +284,24 @@ export const en = {
     prevButton: 'Previous',
     nextButton: 'Next',
     entryCounter: 'Entry'
+  },
+  feedback: {
+    title: 'Feedback',
+    menuBug: 'Report a bug',
+    menuSuggestion: 'Send a suggestion',
+    menuPortal: 'Open feedback portal',
+    crashTitle: 'Terminus hit an unexpected error',
+    crashBody: 'The interface stopped unexpectedly. Your terminals and running sessions stay in the main process and are reconnected after a reload.',
+    crashId: 'Crash reference',
+    crashSaved: 'Crash report saved.',
+    crashSaveFailed: 'Could not save the crash report.',
+    retry: 'Try again',
+    reload: 'Reload interface',
+    saveReport: 'Save crash report',
+    reportBug: 'Report this bug',
+    details: 'Technical details',
+    copyReference: 'Copy reference',
+    copied: 'Copied'
   }
 };
 

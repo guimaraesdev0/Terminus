@@ -26,6 +26,7 @@ import { OnboardingTerminal } from './services/onboarding-terminal'
 import { configureBrowser, registerBrowserContents } from './services/browser-settings'
 import { BROWSER_START_URL, parseBrowserSettings, getBrowserDimensions } from '../src/domain/browser'
 import { createTerminusTrayIcon } from './services/tray-icon'
+import { createMainCrashReport, getCrashReportDirectory, persistCrashReport, writeCrashReport } from './services/crash-reports'
 import type { AppSettingsPatch } from '../src/domain/settings'
 import type { Mission } from '../src/domain/missions'
 const require = createRequire(import.meta.url)
@@ -41,6 +42,10 @@ if (app.isPackaged) {
   app.setPath('sessionData', sessionData)
 }
 protocol.registerSchemesAsPrivileged([{ scheme: 'terminus', privileges: { standard: true, secure: true, supportFetchAPI: true } }])
+
+// Chromium & V8 Memory Optimizations: prevent spare background renderer processes and cap V8 old-space growth
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion,SpareRendererForSitePerProcess')
+app.commandLine.appendSwitch('js-flags', '--max-old-space-size=512')
 
 const activeShells = new Map<string, any>()
 const shellBuffers = new Map<string, string>()
@@ -89,11 +94,18 @@ const shellSessionProjectPaths = new Map<string, string>()
 const shellDimensions = new Map<string, { cols: number; rows: number }>()
 const shellAgentConfigurations = new Map<string, ShellAgentConfiguration>()
 const dispatchedMissions = new Set<string>()
-const MAX_SHELL_BUFFER = 200000
+const MAX_SHELL_BUFFER = 65536
 
 let tray: Tray | null = null
 let isQuitting = false
 let minimizeToClose = true
+let rendererCrashDialogOpen = false
+let rendererReloadTimestamps: number[] = []
+let fatalErrorHandled = false
+let lastUnhandledRejectionReport = 0
+
+const FEEDBACK_PORTAL_URL = 'https://terminusdev.app/feedback'
+const MAX_RENDERER_RELOADS_PER_MINUTE = 3
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -143,10 +155,55 @@ const getHarnessDir = () => path.join(app.getPath('userData'), 'harness')
 const getHarnessBinDir = () => path.join(getHarnessDir(), 'bin')
 const getHarnessSkillPath = () => path.join(getHarnessDir(), 'skills', 'terminus', 'SKILL.md')
 
-const installHarnessAssets = () => {
+const hydrateUnixShellPath = () => {
+  if (process.platform === 'win32') return
+  const fallbackDirs = [
+    '/opt/homebrew/bin',
+    '/opt/homebrew/sbin',
+    '/usr/local/bin',
+    '/usr/local/sbin',
+    path.join(os.homedir(), '.local', 'bin'),
+    path.join(os.homedir(), '.bun', 'bin'),
+    path.join(os.homedir(), '.cargo', 'bin'),
+    path.join(os.homedir(), '.npm-global', 'bin')
+  ]
+  let shellPath = ''
+  try {
+    const { execFileSync } = require('node:child_process') as typeof import('node:child_process')
+    const userShell = process.env.SHELL || (process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash')
+    const marker = '__TERMINUS_PATH_MARKER__'
+    const out = execFileSync(userShell, ['-ilc', `printf "${marker}%s${marker}" "$PATH"`], {
+      encoding: 'utf-8',
+      timeout: 4000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    })
+    const match = out.match(new RegExp(`${marker}(.*?)${marker}`, 's'))
+    if (match?.[1]) shellPath = match[1].trim()
+  } catch {
+    // Fall back to standard Unix paths if login shell probe times out
+  }
+
+  const combined = new Set<string>([
+    ...shellPath.split(path.delimiter).filter(Boolean),
+    ...(process.env.PATH || '').split(path.delimiter).filter(Boolean),
+    ...fallbackDirs
+  ])
+  process.env.PATH = [...combined].join(path.delimiter)
+}
+
+hydrateUnixShellPath()
+
+const resolveUnpackedAppPath = (...segments: string[]) => {
   const appRoot = process.env.APP_ROOT || process.cwd()
-  const cliSource = path.join(appRoot, 'dist-cli', 'terminus.js')
-  const skillSource = path.join(appRoot, 'skill', 'terminus', 'SKILL.md')
+  const candidate = path.join(appRoot, ...segments)
+  const unpacked = candidate.replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2')
+  if (unpacked !== candidate && fs.existsSync(unpacked)) return unpacked
+  return candidate
+}
+
+const installHarnessAssets = () => {
+  const cliSource = resolveUnpackedAppPath('dist-cli', 'terminus.js')
+  const skillSource = resolveUnpackedAppPath('skill', 'terminus', 'SKILL.md')
   const binDir = getHarnessBinDir()
   const cliTarget = path.join(binDir, 'terminus.mjs')
 
@@ -186,10 +243,13 @@ const installHarnessAssets = () => {
   ].join('\r\n'), 'utf-8')
 
   const toPosix = (value: string) => value.replace(/\\/g, '/')
+  const unixRuntimeBinary = process.platform === 'linux' && process.env.APPIMAGE
+    ? process.env.APPIMAGE
+    : process.execPath
   const shimPath = path.join(binDir, 'terminus')
   fs.writeFileSync(shimPath, [
     '#!/bin/sh',
-    `ELECTRON_RUN_AS_NODE=1 exec "${toPosix(process.execPath)}" "${toPosix(cliTarget)}" "$@"`,
+    `ELECTRON_RUN_AS_NODE=1 exec "${toPosix(unixRuntimeBinary)}" "${toPosix(cliTarget)}" "$@"`,
     ''
   ].join('\n'), 'utf-8')
   if (process.platform !== 'win32') fs.chmodSync(shimPath, 0o755)
@@ -309,8 +369,13 @@ const watchAgentSession = (nodeId: string, provider: AgentProvider, projectPath:
   agentSessionWatchers.set(nodeId, setTimeout(poll, 3000))
 }
 
+const normalizeProjectKey = (projectPath: string) => {
+  const resolved = path.resolve(projectPath)
+  return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved
+}
+
 const missionDispatchKey = (projectPath: string, missionId: string, nodeId: string) => (
-  `${path.resolve(projectPath).toLowerCase()}:${missionId}:${nodeId}`
+  `${normalizeProjectKey(projectPath)}:${missionId}:${nodeId}`
 )
 
 const clearMissionDispatchesForNode = (nodeId: string) => {
@@ -320,12 +385,12 @@ const clearMissionDispatchesForNode = (nodeId: string) => {
 }
 
 const getActiveOrchestratorNodeIds = (projectPath: string) => {
-  const normalizedProjectPath = path.resolve(projectPath).toLowerCase()
+  const normalizedProjectPath = normalizeProjectKey(projectPath)
   const nodeIds = new Set<string>()
 
   for (const configuration of shellAgentConfigurations.values()) {
     if (
-      path.resolve(configuration.projectPath).toLowerCase() === normalizedProjectPath &&
+      normalizeProjectKey(configuration.projectPath) === normalizedProjectPath &&
       configuration.role === 'orchestrator' &&
       activeShells.has(configuration.id)
     ) {
@@ -389,7 +454,7 @@ const dispatchMissionIfPossible = (projectPath: string, mission: Mission | null)
 }
 
 const clearMissionDispatch = (projectPath: string, missionId: string) => {
-  const prefix = `${path.resolve(projectPath).toLowerCase()}:${missionId}:`
+  const prefix = `${normalizeProjectKey(projectPath)}:${missionId}:`
   for (const key of dispatchedMissions) {
     if (key.startsWith(prefix)) dispatchedMissions.delete(key)
   }
@@ -435,7 +500,7 @@ const createShellSession = ({
     // how the `terminus` CLI identifies the node it runs in.
     const scopedSession = scopedSessionAuthority.issue(sessionProjectPath, id, role)
     const shellCmd = isWindows ? 'powershell.exe' : (process.env.SHELL || 'bash')
-    const shellArgs = isWindows ? [] : ['-i']
+    const shellArgs = isWindows ? [] : ['-il']
 
     ptyProcess = pty.spawn(shellCmd, shellArgs, {
       name: 'xterm-256color',
@@ -697,7 +762,7 @@ class RuntimeBridgeAuthorizationError extends Error {
   }
 }
 
-const normalizeProjectPath = (projectPath: string) => path.resolve(projectPath).toLowerCase()
+const normalizeProjectPath = (projectPath: string) => normalizeProjectKey(projectPath)
 
 const resolveBridgeProjectPath = (
   context: RuntimeBridgeRequestContext,
@@ -1745,6 +1810,153 @@ const setupRuntimeBridgeServer = async () => {
   })
 }
 
+function buildFeedbackUrl(kind: 'bug' | 'suggestion' | 'portal', crashId?: string): string {
+  const url = new URL(FEEDBACK_PORTAL_URL)
+  if (kind === 'portal') return url.toString()
+
+  url.searchParams.set('type', kind === 'suggestion' ? 'suggestion' : 'bug')
+  url.searchParams.set('utm_source', 'terminus')
+  url.searchParams.set('utm_medium', 'desktop')
+  url.searchParams.set('utm_campaign', crashId ? 'crash' : 'feedback')
+  if (crashId && /^TRM-[A-F0-9]{6,12}$/.test(crashId)) url.searchParams.set('crash_id', crashId)
+  return url.toString()
+}
+
+async function openFeedbackPortal(kind: 'bug' | 'suggestion' | 'portal', crashId?: string): Promise<boolean> {
+  try {
+    await shell.openExternal(buildFeedbackUrl(kind, crashId))
+    return true
+  } catch (error) {
+    console.error('Failed to open feedback portal:', error)
+    return false
+  }
+}
+
+async function saveCrashReportDialog(report: ReturnType<typeof createMainCrashReport>): Promise<void> {
+  if (!win || win.isDestroyed()) return
+
+  const result = await dialog.showSaveDialog(win, {
+    title: 'Save crash report',
+    defaultPath: path.join(getCrashReportDirectory(), `${report.createdAt.replace(/[:.]/g, '-')}-${report.id}.json`),
+    filters: [{ name: 'JSON', extensions: ['json'] }]
+  })
+  if (result.canceled || !result.filePath) return
+
+  try {
+    writeCrashReport(report, result.filePath)
+    await shell.showItemInFolder(result.filePath)
+  } catch (error) {
+    dialog.showErrorBox('Crash report', error instanceof Error ? error.message : 'Could not save the crash report.')
+  }
+}
+
+async function handleRendererCrash(details: Electron.RenderProcessGoneDetails): Promise<void> {
+  if (details.reason === 'clean-exit' || rendererCrashDialogOpen) return
+
+  const now = Date.now()
+  rendererReloadTimestamps = rendererReloadTimestamps.filter((timestamp) => now - timestamp < 60_000)
+  const canReload = rendererReloadTimestamps.length < MAX_RENDERER_RELOADS_PER_MINUTE
+
+  const report = createMainCrashReport(
+    'renderer',
+    'render-process-gone',
+    new Error(`Renderer process exited: ${details.reason}`),
+    { reason: details.reason, exitCode: details.exitCode }
+  )
+
+  let storedPath: string | null = null
+  try {
+    storedPath = writeCrashReport(report)
+  } catch (error) {
+    console.error('Failed to persist renderer crash report:', error)
+  }
+
+  const target = win
+  if (!target || target.isDestroyed()) return
+
+  rendererCrashDialogOpen = true
+  const buttons = canReload
+    ? ['Reload interface', 'Save report and report bug', 'Close']
+    : ['Save report and report bug', 'Close']
+  const saveButtonIndex = canReload ? 1 : 0
+
+  try {
+    const { response } = await dialog.showMessageBox(target, {
+      type: 'error',
+      title: 'Terminus interface stopped',
+      message: 'The Terminus interface stopped unexpectedly.',
+      detail: [
+        'Your terminals and running sessions are still alive in the main process and reconnect after a reload.',
+        `Crash reference: ${report.id}`,
+        storedPath ? `Report saved to: ${storedPath}` : 'The crash report could not be saved automatically.'
+      ].join('\n\n'),
+      buttons,
+      defaultId: 0,
+      cancelId: buttons.length - 1,
+      noLink: true
+    })
+
+    if (canReload && response === 0) {
+      rendererReloadTimestamps.push(Date.now())
+      target.reload()
+      return
+    }
+
+    if (response === saveButtonIndex) {
+      await saveCrashReportDialog(report)
+      await openFeedbackPortal('bug', report.id)
+    }
+  } finally {
+    rendererCrashDialogOpen = false
+  }
+}
+
+function registerProcessErrorHandlers(): void {
+  process.on('uncaughtException', (error) => {
+    if (fatalErrorHandled) return
+    fatalErrorHandled = true
+
+    let reportId = ''
+    let storedPath = ''
+    try {
+      const report = createMainCrashReport('main', 'uncaught-exception', error)
+      reportId = report.id
+      storedPath = writeCrashReport(report)
+    } catch (reportError) {
+      console.error('Failed to persist main-process crash report:', reportError)
+    }
+
+    console.error('Uncaught exception in main process:', error)
+    try {
+      if (app.isReady()) {
+        dialog.showErrorBox(
+          'Terminus stopped',
+          `Terminus encountered a fatal error and must close.\n\nCrash reference: ${reportId || 'unavailable'}${
+            storedPath ? `\nReport: ${storedPath}` : ''
+          }`
+        )
+      }
+    } catch {
+      // A fatal shutdown must continue even if the native dialog cannot open.
+    }
+
+    app.exit(1)
+  })
+
+  process.on('unhandledRejection', (reason) => {
+    const now = Date.now()
+    if (now - lastUnhandledRejectionReport < 60_000) return
+    lastUnhandledRejectionReport = now
+
+    try {
+      writeCrashReport(createMainCrashReport('main', 'unhandled-rejection', reason))
+    } catch (error) {
+      console.error('Failed to persist unhandled rejection report:', error)
+    }
+    console.error('Unhandled rejection in main process:', reason)
+  })
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1900,
@@ -1778,7 +1990,10 @@ function createWindow() {
     stopOnboardingTerminal()
     win = null
   })
-  win.webContents.on('render-process-gone', () => stopOnboardingTerminal())
+  win.webContents.on('render-process-gone', (_event, details) => {
+    stopOnboardingTerminal()
+    void handleRendererCrash(details)
+  })
   win.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) stopOnboardingTerminal()
   })
@@ -1800,9 +2015,18 @@ function createWindow() {
       platform: process.platform,
       arch: process.arch,
       appName: buildIdentity.productName,
-      releaseChannel: buildIdentity.channel
+      releaseChannel: buildIdentity.channel,
+      release: os.release(),
+      electron: process.versions.electron
     }
   })
+
+  ipcMain.handle('open-feedback', async (_event, kind: unknown, crashId: unknown) => {
+    if (kind !== 'bug' && kind !== 'suggestion' && kind !== 'portal') return false
+    return openFeedbackPortal(kind, typeof crashId === 'string' ? crashId : undefined)
+  })
+
+  ipcMain.handle('save-crash-report', (_event, report: unknown) => persistCrashReport(report))
 
   ipcMain.handle('open-external-url', async (_event, url: string) => {
     if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
@@ -1824,19 +2048,28 @@ function createWindow() {
     }
   })
 
-  win.removeMenu() // Remove default menu bar
+  if (process.platform === 'darwin') {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' },
+      { role: 'editMenu' },
+      { role: 'windowMenu' }
+    ]))
+  } else {
+    win.removeMenu() // Remove default menu bar on Windows & Linux
+  }
 
-  // Zoom controls (Ctrl+, Ctrl-, Ctrl0)
+  // Zoom controls (Ctrl/Cmd +, Ctrl/Cmd -, Ctrl/Cmd 0)
   win.webContents.on('before-input-event', (event, input) => {
-    if (input.control && (input.key === '=' || input.key === '+')) {
+    const mod = process.platform === 'darwin' ? (input.meta || input.control) : input.control
+    if (mod && (input.key === '=' || input.key === '+')) {
       const currentZoom = win?.webContents.getZoomLevel() || 0;
       win?.webContents.setZoomLevel(currentZoom + 0.5);
       event.preventDefault();
-    } else if (input.control && input.key === '-') {
+    } else if (mod && input.key === '-') {
       const currentZoom = win?.webContents.getZoomLevel() || 0;
       win?.webContents.setZoomLevel(currentZoom - 0.5);
       event.preventDefault();
-    } else if (input.control && input.key === '0') {
+    } else if (mod && input.key === '0') {
       win?.webContents.setZoomLevel(0);
       event.preventDefault();
     }
@@ -1861,7 +2094,8 @@ function createWindow() {
 function setupTray() {
   if (tray) return
   const icon = nativeImage.createFromPath(path.join(process.env.VITE_PUBLIC, buildIdentity.iconFile))
-  tray = new Tray(icon.isEmpty() ? createTerminusTrayIcon() : icon.resize({ width: 32, height: 32 }))
+  const traySize = process.platform === 'darwin' ? 18 : 32
+  tray = new Tray(icon.isEmpty() ? createTerminusTrayIcon() : icon.resize({ width: traySize, height: traySize }))
   tray.setToolTip(buildIdentity.productName)
   tray.setContextMenu(Menu.buildFromTemplate([
     {
@@ -2213,11 +2447,16 @@ function setupShellHandlers() {
     requireOnboardingRenderer(event)
     stopOnboardingTerminal(id)
   })
-  ipcMain.handle('create-shell-session', (_event, { id, cwd, initialCommand }) => {
+  const requireShellRenderer = (event: { sender: Electron.WebContents }) => {
+    if (event.sender !== win?.webContents) throw new Error('Shell sessions are only available to the app.')
+  }
+  ipcMain.handle('create-shell-session', (event, { id, cwd, initialCommand }) => {
+    requireShellRenderer(event)
     return createShellSession({ id, cwd, initialCommand })
   })
 
-  ipcMain.handle('get-active-shell-sessions', () => {
+  ipcMain.handle('get-active-shell-sessions', (event) => {
+    requireShellRenderer(event)
     const sessions = Array.from(activeShells.keys()).map((id) => {
       const configuration = shellAgentConfigurations.get(id)
       return {
@@ -2234,23 +2473,28 @@ function setupShellHandlers() {
     return { success: true, sessions }
   })
 
-  ipcMain.handle('write-to-shell', (_event, { id, command }) => {
+  ipcMain.handle('write-to-shell', (event, { id, command }) => {
+    requireShellRenderer(event)
     return writeToShellSession({ id, command })
   })
 
-  ipcMain.on('resize-shell-session', (_event, dimensions) => {
+  ipcMain.on('resize-shell-session', (event, dimensions) => {
+    if (event.sender !== win?.webContents) return
     resizeShellSession(dimensions)
   })
 
-  ipcMain.handle('get-shell-buffer', (_event, id) => {
+  ipcMain.handle('get-shell-buffer', (event, id) => {
+    requireShellRenderer(event)
     return getShellBufferSnapshot(id)
   })
 
-  ipcMain.handle('kill-shell-session', (_event, id) => {
+  ipcMain.handle('kill-shell-session', (event, id) => {
+    requireShellRenderer(event)
     return killShellSession(id)
   })
 
-  ipcMain.handle('configure-shell-agent', (_event, configuration: ShellAgentConfiguration) => {
+  ipcMain.handle('configure-shell-agent', (event, configuration: ShellAgentConfiguration) => {
+    requireShellRenderer(event)
     return configureShellAgent(configuration)
   })
 }
@@ -2491,6 +2735,8 @@ function setupMediaPermissionHandler() {
     return callback(false)
   })
 }
+
+registerProcessErrorHandlers()
 
 app.whenReady().then(() => {
   // Windows toasts require a stable AppUserModelId to match the packaged shortcut.

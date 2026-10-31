@@ -66,12 +66,29 @@ const WHISPER_LANGUAGE_ALIASES: Record<string, string> = {
 export const toWhisperLanguage = (language: string): string =>
   WHISPER_LANGUAGE_ALIASES[language] || language.split('-')[0] || 'en'
 
+const IDLE_UNLOAD_MS = 5 * 60 * 1000 // Release ONNX model from RAM after 5 minutes of inactivity
+
 export class WhisperService {
   private transcriber: WhisperTranscriber | null = null
   private loadedModel: string | null = null
   private loadPromise: Promise<void> | null = null
+  private idleUnloadTimer: NodeJS.Timeout | null = null
   private status: WhisperStatus = { state: 'idle' }
   private readonly listeners = new Set<(status: WhisperStatus) => void>()
+
+  private scheduleIdleUnload(): void {
+    if (this.idleUnloadTimer) {
+      clearTimeout(this.idleUnloadTimer)
+    }
+    this.idleUnloadTimer = setTimeout(() => {
+      this.idleUnloadTimer = null
+      if (this.transcriber && !this.loadPromise) {
+        this.transcriber = null
+        this.loadedModel = null
+        this.setStatus({ state: 'idle' })
+      }
+    }, IDLE_UNLOAD_MS)
+  }
 
   getStatus(): WhisperStatus {
     return this.status
@@ -118,6 +135,7 @@ export class WhisperService {
         this.transcriber = transcriber
         this.loadedModel = modelId
         this.setStatus({ state: 'ready' })
+        this.scheduleIdleUnload()
       } catch (error) {
         this.transcriber = null
         this.loadedModel = null
@@ -140,6 +158,7 @@ export class WhisperService {
     if (!this.transcriber) {
       throw new Error('Speech model failed to load.')
     }
+    this.scheduleIdleUnload()
     const result = await this.transcriber(audio, {
       language: toWhisperLanguage(language),
       task: 'transcribe',

@@ -3,6 +3,11 @@
   "$schema": "https://raw.githubusercontent.com/electron-userland/electron-builder/master/packages/app-builder-lib/scheme.json",
   "appId": "com.terminus.app",
   "asar": true,
+  "compression": "maximum",
+  "electronLanguages": [
+    "en-US",
+    "pt-BR"
+  ],
   "productName": "Terminus",
   "directories": {
     "output": "release/${version}"
@@ -11,8 +16,21 @@
     "dist",
     "dist-electron",
     "dist-cli",
-    "skill"
+    "skill",
+    "!**/*.map",
+    "!**/*.d.ts",
+    "!**/*.pdb",
+    "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
+    "!**/node_modules/*/{test,__tests__,tests,powered-test,example,examples}"
   ],
+  "asarUnpack": [
+    "node_modules/node-pty/**",
+    "node_modules/@huggingface/**",
+    "node_modules/onnxruntime-node/**",
+    "dist-cli/**",
+    "skill/**"
+  ],
+  "afterPack": "scripts/after-pack.cjs",
   // Update feed. CI overrides the url per channel (-c.publish.url=<R2>/canary or /stable);
   // it is baked into the app, so canary builds only see canary updates and main builds only stable ones.
   "publish": {
@@ -25,7 +43,12 @@
       { "target": "dmg", "arch": ["arm64", "x64"] },
       { "target": "zip", "arch": ["arm64", "x64"] }
     ],
-    "artifactName": "Terminus-Mac-${version}-${arch}.${ext}"
+    "artifactName": "Terminus-Mac-${version}-${arch}.${ext}",
+    "hardenedRuntime": false,
+    "gatekeeperAssess": false,
+    "extendInfo": {
+      "NSMicrophoneUsageDescription": "Terminus uses your microphone for local speech-to-text voice commands."
+    }
   },
   "win": {
     "target": [

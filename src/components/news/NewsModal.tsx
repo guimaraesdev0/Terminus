@@ -269,7 +269,8 @@ export const NewsModal: React.FC<NewsModalProps> = ({
   };
 
   const handleDownloadRelease = (version?: string | null, channel?: string | null) => {
-    const os = (window as any).sysInfo?.platform === 'darwin' ? 'mac' : 'win';
+    const platform = (window as any).sysInfo?.platform;
+    const os = platform === 'darwin' ? 'mac' : platform === 'linux' ? 'linux' : 'win';
     const targetChannel = channel || 'stable';
     const downloadUrl = version
       ? `${API_CONFIG.baseUrl}/releases/download/${version}?os=${os}&channel=${targetChannel}`

@@ -2,6 +2,9 @@
   "name": "terminus",
   "private": true,
   "version": "0.0.1",
+  "description": "Canvas-native multi-agent terminal orchestrator for AI coding CLIs, browser portals, and Android devices.",
+  "license": "MIT",
+  "author": "Terminus Contributors",
   "type": "module",
   "scripts": {
     "dev": "npm run cli:build && vite",
@@ -10,7 +13,8 @@
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
     "release:prepare": "node scripts/prepare-release.cjs",
-    "release:test": "node --test scripts/release-settings.test.cjs"
+    "release:test": "node --test scripts/release-settings.test.cjs",
+    "readme:sync": "node scripts/sync-readme.cjs"
   },
   "dependencies": {
     "@fontsource/jetbrains-mono": "^5.2.8",

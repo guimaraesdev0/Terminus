@@ -1,6 +1,7 @@
 import React from 'react';
 import type { UpdateInfo } from '../../domain/updates';
 import { openUpdateDownload } from '../../utils/updateService';
+import { API_CONFIG } from '../../domain/config';
 
 interface UpdateBannerProps {
   updateInfo: UpdateInfo;
@@ -43,12 +44,14 @@ export const UpdateBanner: React.FC<UpdateBannerProps> = ({
       <div className="flex-1" />
 
       <div className="flex items-center gap-2 shrink-0">
-        <button
-          onClick={() => onOpenPatchNotes(updateInfo.latestVersion)}
-          className="h-[22px] px-2.5 bg-panel hover:bg-line-soft border border-line hover:border-accent text-fg-mid hover:text-fg text-[10px] tracking-[0.12em] uppercase transition-colors cursor-pointer"
-        >
-          View Release Notes
-        </button>
+        {API_CONFIG.enableInAppNews && (
+          <button
+            onClick={() => onOpenPatchNotes(updateInfo.latestVersion)}
+            className="h-[22px] px-2.5 bg-panel hover:bg-line-soft border border-line hover:border-accent text-fg-mid hover:text-fg text-[10px] tracking-[0.12em] uppercase transition-colors cursor-pointer"
+          >
+            View Release Notes
+          </button>
+        )}
 
         <button
           onClick={handleDownload}

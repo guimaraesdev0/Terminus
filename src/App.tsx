@@ -14,6 +14,7 @@ import { UsageScreen } from './screens/UsageScreen';
 import type { ProjectTokenUsage } from './domain/usage';
 import { NewsModal } from './components/news/NewsModal';
 import { useUpdateState } from './utils/updateState';
+import { API_CONFIG } from './domain/config';
 import { Agent, INITIAL_AGENTS } from './mock/agents';
 import type { AgentPanel, AgentProvider, AgentRuntimeRole } from './components/workspace/TerminalPanel';
 import { buildAutoLayout, getBalancedSpans, normalizeLayout, NODE_START_X, NODE_START_Y, GRID_Y } from './utils/runtimeLayout';
@@ -72,8 +73,9 @@ function App() {
 
   const startupModalTriggeredRef = useRef(false);
 
-  // Automatically display the News & Updates modal on cold app start (after onboarding is passed)
+  // Automatically display the News & Updates modal on cold app start only when in-app news is enabled
   useEffect(() => {
+    if (!API_CONFIG.enableInAppNews) return;
     const isOnboardingFinished = onboardingDismissed || (onboardingInfo && onboardingInfo.state.status !== 'pending');
     if (isOnboardingFinished && !startupModalTriggeredRef.current) {
       startupModalTriggeredRef.current = true;
@@ -112,7 +114,12 @@ function App() {
     void fetchUsage();
 
     const handleUpdate = (_event: any, usage: ProjectTokenUsage) => {
-      if (usage && usage.projectPath?.toLowerCase() === activeProject.pt.toLowerCase()) {
+      const isLinux = (window as any).sysInfo?.platform === 'linux';
+      const normalize = (p?: string) => {
+        const clean = (p || '').replace(/\\/g, '/').replace(/\/+$/, '');
+        return isLinux ? clean : clean.toLowerCase();
+      };
+      if (usage && normalize(usage.projectPath) === normalize(activeProject.pt)) {
         setProjectTokenUsage(usage);
       }
     };
@@ -914,7 +921,10 @@ function App() {
     profileSnapshot?: AgentProfileSnapshot;
   }
 
-  const normalizeProjectPathKey = (value: string) => value.replace(/\\/g, '/').toLowerCase();
+  const normalizeProjectPathKey = (value: string) => {
+    const clean = value.replace(/\\/g, '/').replace(/\/+$/, '');
+    return (window as any).sysInfo?.platform === 'linux' ? clean : clean.toLowerCase();
+  };
 
   // After a renderer reload the main process keeps orphaned PTY sessions (a
   // "ghost orchestrator"): they are alive in activeShells but invisible in the
@@ -1022,8 +1032,7 @@ function App() {
     const folderPath = await selectDirectory();
     if (!folderPath) return;
 
-    const normalize = (value: string) => value.replace(/[\\/]+$/, '').toLowerCase();
-    const known = projectHistory.find((item) => normalize(item.pt) === normalize(folderPath));
+    const known = projectHistory.find((item) => normalizeProjectPathKey(item.pt) === normalizeProjectPathKey(folderPath));
     const folderName = folderPath.split(/[\\/]/).pop() || 'project';
 
     await enterProject(known || {
@@ -1333,7 +1342,9 @@ function App() {
       )}
 
       {/* Reusable Warning & Load Error Modal Overlay */}
-      <NewsModal isOpen={newsModalOpen} onClose={closeNewsModal} initialSlugOrVersion={newsModalInitialTarget} />
+      {API_CONFIG.enableInAppNews && (
+        <NewsModal isOpen={newsModalOpen} onClose={closeNewsModal} initialSlugOrVersion={newsModalInitialTarget} />
+      )}
 
       {errorModal && (
         <div className="fixed inset-0 bg-bg/85 backdrop-blur-sm z-[101] flex items-center justify-center text-fg font-mono">

@@ -71,10 +71,17 @@ export const RuntimeCanvasItemSchema = z.object({
 });
 export type RuntimeCanvasItem = z.infer<typeof RuntimeCanvasItemSchema>;
 
+export const RuntimeConnectionSideSchema = z.enum(['top', 'bottom', 'left', 'right']);
+export type RuntimeConnectionSide = z.infer<typeof RuntimeConnectionSideSchema>;
+
 export const RuntimeConnectionSchema = z.object({
   id: z.string().min(1),
   fromId: z.string().min(1),
-  toId: z.string().min(1)
+  toId: z.string().min(1),
+  fromSide: RuntimeConnectionSideSchema.optional(),
+  toSide: RuntimeConnectionSideSchema.optional(),
+  fromRatio: z.number().finite().optional(),
+  toRatio: z.number().finite().optional()
 }).refine((connection) => connection.fromId !== connection.toId, {
   message: 'A runtime connection cannot target its own source node.'
 });

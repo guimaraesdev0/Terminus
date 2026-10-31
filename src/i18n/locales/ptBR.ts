@@ -286,5 +286,23 @@ export const ptBR: Translations = {
     prevButton: 'Anterior',
     nextButton: 'Próximo',
     entryCounter: 'Item'
+  },
+  feedback: {
+    title: 'Feedback',
+    menuBug: 'Reportar um bug',
+    menuSuggestion: 'Enviar uma sugestão',
+    menuPortal: 'Abrir portal de feedback',
+    crashTitle: 'O Terminus encontrou um erro inesperado',
+    crashBody: 'A interface parou inesperadamente. Seus terminais e sessões continuam no processo principal e são reconectados após recarregar.',
+    crashId: 'Referência do crash',
+    crashSaved: 'Relatório de crash salvo.',
+    crashSaveFailed: 'Não foi possível salvar o relatório de crash.',
+    retry: 'Tentar novamente',
+    reload: 'Recarregar interface',
+    saveReport: 'Salvar relatório',
+    reportBug: 'Reportar este bug',
+    details: 'Detalhes técnicos',
+    copyReference: 'Copiar referência',
+    copied: 'Copiado'
   }
 };

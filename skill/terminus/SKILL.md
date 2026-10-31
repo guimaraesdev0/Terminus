@@ -53,8 +53,8 @@ Providers: `antigravity` (`agy`), `codex`, `claude`, `gemini`, `opencode`, `kimi
 `copilot`, or `custom`. The CLI must already be installed and authenticated.
 Only orchestrators can create another orchestrator; workers cannot promote
 their own role. Worker mission commands remain blocked by the bridge.
-For provider-specific loading and resume behavior, read
-[provider integrations](references/providers.md).
+
+
 
 ### Canvas terminals for web servers, backends, and shell commands
 - **Spawning dev servers and backends**: You are completely free to open terminal nodes on the canvas at any time using `terminus terminal open --name <name> --command "<cmd>"`. Use them to run web dev servers (Vite, Next.js, Express), backends, database watchers, compilers, or test suites.

@@ -33,5 +33,8 @@ contextBridge.exposeInMainWorld('ipcRenderer', {
 contextBridge.exposeInMainWorld('systemInfo', {
   getInfo: () => ipcRenderer.invoke('get-system-info'),
   getVersion: () => ipcRenderer.invoke('get-version'),
-  getMemoryUsage: () => ipcRenderer.invoke('get-memory-usage')
+  getMemoryUsage: () => ipcRenderer.invoke('get-memory-usage'),
+  openFeedback: (kind: 'bug' | 'suggestion' | 'portal', crashId?: string) =>
+    ipcRenderer.invoke('open-feedback', kind, crashId),
+  saveCrashReport: (report: unknown) => ipcRenderer.invoke('save-crash-report', report)
 })

@@ -65,14 +65,19 @@ export async function checkForUpdates(channel?: ReleaseChannel): Promise<CheckUp
       downloadUrl = data.downloads?.linux?.url;
     }
 
+    const osParam = platform === 'darwin' ? 'mac' : platform === 'linux' ? 'linux' : 'win';
+    const archParam = arch === 'arm64' ? 'arm64' : 'x64';
     const available = isNewerVersion(latestVersion, currentVersion, effectiveChannel);
+
+    // Always route through /releases/download/latest so private/public GitHub Release redirects are generated fresh on click
+    const freshRedirectDownloadUrl = `${API_CONFIG.baseUrl}/releases/download/latest?os=${osParam}&arch=${archParam}&channel=${effectiveChannel}`;
 
     const updateInfo: UpdateInfo = {
       available,
       currentVersion,
       latestVersion,
       channel: effectiveChannel,
-      downloadUrl: downloadUrl || `${API_CONFIG.baseUrl}/releases/download/latest?os=win`,
+      downloadUrl: freshRedirectDownloadUrl || downloadUrl,
       downloads: data.downloads
     };
 

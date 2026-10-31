@@ -75,7 +75,11 @@ export class NotificationService {
       : notifications.missionFailed;
     if (!allowed) return;
 
-    const key = `${path.resolve(projectPath).toLowerCase()}:${mission.id}:${mission.revision}`;
+    const resolvedProjectPath = path.resolve(projectPath);
+    const normalizedPath = process.platform === 'win32' || process.platform === 'darwin'
+      ? resolvedProjectPath.toLowerCase()
+      : resolvedProjectPath;
+    const key = `${normalizedPath}:${mission.id}:${mission.revision}`;
     if (this.notifiedKeys.has(key)) return;
 
     if (!notifications.notifyWhenFocused && this.isAppFocused()) return;

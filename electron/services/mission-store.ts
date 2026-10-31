@@ -363,7 +363,8 @@ export class MissionStore {
   }
 
   private withProjectWrite<T>(projectPath: string, operation: () => Promise<T>): Promise<T> {
-    const key = path.resolve(projectPath).toLowerCase();
+    const resolved = path.resolve(projectPath);
+    const key = process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
     const previous = this.writeQueues.get(key) || Promise.resolve();
     const next = previous.then(operation, operation);
     this.writeQueues.set(key, next.then(() => undefined, () => undefined));

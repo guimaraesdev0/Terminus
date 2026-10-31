@@ -270,10 +270,16 @@ export function matchesHotkey(e: KeyboardEvent, binding?: string): boolean {
   const mainKey = parts.find((p) => !['Ctrl', 'Control', 'Alt', 'Shift', 'Cmd', 'Meta'].includes(p));
   if (!mainKey) return false;
 
-  if (hasCtrl !== e.ctrlKey) return false;
+  const isMac = (window as any).sysInfo?.platform === 'darwin' || /Mac|iPhone|iPad/i.test(navigator.platform || '');
+  if (isMac && hasCtrl && !hasCmd) {
+    // Allow either Cmd+key or Ctrl+key to satisfy default Ctrl+ bindings on macOS
+    if (!e.metaKey && !e.ctrlKey) return false;
+  } else {
+    if (hasCtrl !== e.ctrlKey) return false;
+    if (hasCmd !== e.metaKey) return false;
+  }
   if (hasAlt !== e.altKey) return false;
   if (hasShift !== e.shiftKey) return false;
-  if (hasCmd !== e.metaKey) return false;
 
   let eventKey = e.key;
   if (eventKey === ' ') eventKey = 'Space';

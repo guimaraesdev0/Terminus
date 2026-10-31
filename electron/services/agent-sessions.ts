@@ -15,7 +15,10 @@ import { exec } from 'node:child_process';
 
 export type DiscoverableProvider = 'codex' | 'opencode' | 'gemini' | 'antigravity';
 
-const normalizePath = (value: string) => path.resolve(value).replace(/[\\/]+$/, '').toLowerCase();
+const normalizePath = (value: string) => {
+  const resolved = path.resolve(value).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+};
 
 // Claude Code stores transcripts in <config>/projects/<cwd with every
 // non-alphanumeric character replaced by "-">/<sessionId>.jsonl. The file only

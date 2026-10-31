@@ -1,21 +1,16 @@
 # Builds Terminus for Windows, macOS and Linux and publishes it per channel.
 #
-#   PR -> staging         canary identity + prerelease version; artifacts only
-#   PR staging -> main    stable identity + exact stable version; artifacts only
-#   push staging           canary: GitHub pre-release vX.Y.Z-canary.N  + Cloudflare R2 <bucket>/canary/
-#   push main              stable: GitHub release vX.Y.Z               + Cloudflare R2 <bucket>/stable/
+# Launch / Zero-Cost Mode (Default):
+#   - Publishes installers & manifests directly to GitHub Releases (R$ 0 storage & bandwidth).
+#   - Auto-update and download pages read directly from GitHub Releases via the Next.js internal API.
+#   - Pull Request builds are skipped by default to save GitHub Actions minutes unless
+#     repository variable `ENABLE_PR_BUILDS` is set to `'true'`.
+#   - Platforms to build can be controlled via repository variable `RELEASE_PLATFORMS`
+#     (e.g. `windows` or `windows,macos,linux`) or chosen manually in workflow_dispatch.
 #
-# The update feed URL (<R2_PUBLIC_URL>/canary or /stable) is baked into each build, so canary
-# installs only receive canary updates and stable installs only receive stable updates.
-#
-# Required configuration:
-#   Environment "CLOUDFLARE_R2" (secrets or variables):
-#     S3_ENDPOINT    https://<account-id>.r2.cloudflarestorage.com
-#     S3_ACCESS_KEY  R2 API token "Access Key ID"
-#     S3_SECRET_KEY  R2 API token "Secret Access Key" (Object Read & Write on the bucket)
-#     S3_BUCKET      bucket name
-#   Repository variable (Settings > Secrets and variables > Actions > Variables):
-#     R2_PUBLIC_URL  public base URL of the bucket (r2.dev or custom domain), no trailing slash
+# Optional Future Cloudflare R2 Mode:
+#   - Set repository variable `ENABLE_R2_UPLOAD` = `'true'` and configure secrets:
+#     S3_ENDPOINT, S3_ACCESS_KEY, S3_SECRET_KEY, S3_BUCKET, R2_PUBLIC_URL.
 
 name: Release
 
@@ -25,6 +20,11 @@ on:
   push:
     branches: [staging, main]
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Platforms to build (comma-separated: windows,macos,linux)"
+        required: false
+        default: "windows,macos,linux"
 
 concurrency:
   group: release-${{ github.event_name }}-${{ github.ref }}
@@ -37,11 +37,13 @@ permissions:
 jobs:
   version:
     name: Resolve version
+    if: ${{ github.event_name != 'pull_request' || vars.ENABLE_PR_BUILDS == 'true' }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       channel: ${{ steps.resolve.outputs.channel }}
       publish: ${{ steps.resolve.outputs.publish }}
+      platforms: ${{ steps.resolve.outputs.platforms }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,6 +51,9 @@ jobs:
 
       - id: resolve
         shell: bash
+        env:
+          INPUT_PLATFORMS: ${{ inputs.platforms }}
+          VAR_PLATFORMS: ${{ vars.RELEASE_PLATFORMS }}
         run: |
           set -euo pipefail
           node scripts/resolve-release.cjs
@@ -60,10 +65,13 @@ jobs:
               exit 1
             fi
           fi
+          platforms="${INPUT_PLATFORMS:-${VAR_PLATFORMS:-windows,macos,linux}}"
+          echo "platforms=${platforms}" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.name }}
     needs: version
+    if: ${{ contains(needs.version.outputs.platforms, matrix.name) || contains(needs.version.outputs.platforms, 'all') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: true
@@ -82,8 +90,10 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       CHANNEL: ${{ needs.version.outputs.channel }}
       TERMINUS_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
-      # The public URL is not a secret; PR builds fall back to a placeholder feed.
-      TERMINUS_UPDATE_URL: ${{ vars.R2_PUBLIC_URL || 'https://updates.terminus.invalid' }}
+      # Optional R2 feed URL; falls back safely when using GitHub Releases only.
+      TERMINUS_UPDATE_URL: ${{ vars.R2_PUBLIC_URL || 'https://terminusdev.app/api/releases' }}
+      # Points to the Vercel Next.js internal backend (/api) by default, or external VPS if overridden.
+      VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://terminusdev.app/api' }}
       # No Apple certificate yet: build unsigned instead of failing on identity lookup.
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
@@ -141,57 +151,20 @@ jobs:
     needs: [version, build]
     if: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/main') && needs.version.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
-    environment: CLOUDFLARE_R2
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
       CHANNEL: ${{ needs.version.outputs.channel }}
-      # Raw values; the first step exports trimmed S3_ENDPOINT, S3_BUCKET and
-      # AWS_* credentials (GITHUB_ENV cannot override variables declared here).
+      ENABLE_R2_UPLOAD: ${{ vars.ENABLE_R2_UPLOAD || 'false' }}
       RAW_S3_ENDPOINT: ${{ secrets.S3_ENDPOINT || vars.S3_ENDPOINT }}
       RAW_S3_BUCKET: ${{ secrets.S3_BUCKET || vars.S3_BUCKET }}
       RAW_S3_ACCESS_KEY: ${{ secrets.S3_ACCESS_KEY || vars.S3_ACCESS_KEY }}
       RAW_S3_SECRET_KEY: ${{ secrets.S3_SECRET_KEY }}
       AWS_DEFAULT_REGION: auto
-      # R2 rejects the extra checksum headers newer AWS CLI versions send by default.
       AWS_REQUEST_CHECKSUM_CALCULATION: when_required
       AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
     steps:
-      - name: Check R2 configuration
-        shell: bash
-        run: |
-          missing=()
-          for name in S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY S3_SECRET_KEY; do
-            raw="RAW_${name}"
-            [ -n "${!raw}" ] || missing+=("$name")
-          done
-          if [ ${#missing[@]} -gt 0 ]; then
-            echo "::error::Missing in environment CLOUDFLARE_R2: ${missing[*]}"
-            exit 1
-          fi
-
-          # Pasted values often carry whitespace, and the endpoint shown on the
-          # bucket page includes "/<bucket>"; both break the request signature.
-          trim() { printf '%s' "$1" | tr -d '[:space:]'; }
-          endpoint=$(trim "$RAW_S3_ENDPOINT" | sed -E 's#^(https?://[^/]+).*#\1#')
-          {
-            echo "S3_ENDPOINT=${endpoint}"
-            echo "S3_BUCKET=$(trim "$RAW_S3_BUCKET")"
-            echo "AWS_ACCESS_KEY_ID=$(trim "$RAW_S3_ACCESS_KEY")"
-            echo "AWS_SECRET_ACCESS_KEY=$(trim "$RAW_S3_SECRET_KEY")"
-          } >> "$GITHUB_ENV"
-
-      - name: Check R2 credentials
-        shell: bash
-        run: |
-          if ! aws s3api head-bucket --bucket "$S3_BUCKET" --endpoint-url "$S3_ENDPOINT" 2>err.txt; then
-            cat err.txt
-            echo "::error::Cannot access the R2 bucket. S3_ACCESS_KEY must be the token's 'Access Key ID' and S3_SECRET_KEY its 'Secret Access Key' (not the 'Token value'), both from the same R2 API token with Object Read & Write on the bucket. S3_BUCKET is the bucket name only."
-            exit 1
-          fi
-          echo "R2 bucket reachable."
-
       - uses: actions/download-artifact@v4
         with:
           path: dist-release
@@ -201,16 +174,37 @@ jobs:
       - name: List files
         run: ls -la dist-release
 
-      # Installers first, update manifests (*.yml) last: clients must never see a
-      # manifest that points at files which are not uploaded yet.
-      - name: Upload to Cloudflare R2
+      - name: Upload to Cloudflare R2 (Optional - only when ENABLE_R2_UPLOAD == 'true')
+        if: ${{ env.ENABLE_R2_UPLOAD == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
-          target="s3://${S3_BUCKET}/${CHANNEL}/"
-          aws s3 cp dist-release "$target" --recursive --exclude "*.yml" --endpoint-url "$S3_ENDPOINT"
+          missing=()
+          for name in S3_ENDPOINT S3_BUCKET S3_ACCESS_KEY S3_SECRET_KEY; do
+            raw="RAW_${name}"
+            [ -n "${!raw}" ] || missing+=("$name")
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::ENABLE_R2_UPLOAD is true, but missing R2 credentials: ${missing[*]}"
+            exit 1
+          fi
+
+          trim() { printf '%s' "$1" | tr -d '[:space:]'; }
+          endpoint=$(trim "$RAW_S3_ENDPOINT" | sed -E 's#^(https?://[^/]+).*#\1#')
+          bucket=$(trim "$RAW_S3_BUCKET")
+          export AWS_ACCESS_KEY_ID="$(trim "$RAW_S3_ACCESS_KEY")"
+          export AWS_SECRET_ACCESS_KEY="$(trim "$RAW_S3_SECRET_KEY")"
+
+          if ! aws s3api head-bucket --bucket "$bucket" --endpoint-url "$endpoint" 2>err.txt; then
+            cat err.txt
+            echo "::error::Cannot access the R2 bucket."
+            exit 1
+          fi
+
+          target="s3://${bucket}/${CHANNEL}/"
+          aws s3 cp dist-release "$target" --recursive --exclude "*.yml" --endpoint-url "$endpoint"
           aws s3 cp dist-release "$target" --recursive --exclude "*" --include "*.yml" \
-            --cache-control "no-cache, max-age=0" --content-type "text/yaml" --endpoint-url "$S3_ENDPOINT"
+            --cache-control "no-cache, max-age=0" --content-type "text/yaml" --endpoint-url "$endpoint"
 
       - name: GitHub release
         uses: softprops/action-gh-release@v2
@@ -221,7 +215,7 @@ jobs:
           prerelease: ${{ env.CHANNEL == 'canary' }}
           make_latest: ${{ env.CHANNEL == 'stable' && 'true' || 'false' }}
           generate_release_notes: true
-          fail_on_unmatched_files: true
+          fail_on_unmatched_files: false
           files: |
             dist-release/*.exe
             dist-release/*.dmg

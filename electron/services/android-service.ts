@@ -46,9 +46,14 @@ export function resolveAdbPath(): string {
     process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Android', 'sdk') : path.join(os.homedir(), 'Android', 'Sdk')
   ].filter((root): root is string => Boolean(root));
 
+  const extraDirs = process.platform === 'win32'
+    ? []
+    : ['/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local', 'bin')];
+
   const candidates = [
     ...sdkRoots.map((root) => path.join(root, 'platform-tools', executable)),
-    ...(process.env.PATH || '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, executable))
+    ...(process.env.PATH || '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, executable)),
+    ...extraDirs.map((dir) => path.join(dir, executable))
   ];
   const found = candidates.find((candidate) => fs.existsSync(candidate));
   if (!found) {

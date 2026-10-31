@@ -183,9 +183,16 @@ export const SAMPLE_NEWS_ITEMS: NewsItem[] = SAMPLE_NEWS_ITEMS_EN;
 
 /**
  * Fetches the paginated list of public news items.
- * If the remote API has no items or fails to connect, gracefully falls back to sample items.
+ * Returns an empty list (`isUnavailable: true`) if the API cannot be reached.
  */
 export async function fetchNews(options: FetchNewsOptions = {}): Promise<NewsResult> {
+  if (!API_CONFIG.enableInAppNews) {
+    return {
+      data: { items: [], page: 1, limit: options.limit || 10, total: 0, totalPages: 0 },
+      isRateLimited: false,
+      isUnavailable: true
+    };
+  }
   const page = options.page || 1;
   const limit = options.limit || 10;
   const locale = options.locale || getCurrentLocale();
@@ -214,10 +221,16 @@ export async function fetchNews(options: FetchNewsOptions = {}): Promise<NewsRes
 
     if (!response.ok) {
       return {
-        data: null,
+        data: {
+          items: [],
+          page: 1,
+          limit,
+          total: 0,
+          totalPages: 0
+        },
         isRateLimited: false,
         isUnavailable: true,
-        error: `News service unavailable (HTTP ${response.status})`
+        error: `News API returned HTTP ${response.status}`
       };
     }
 
@@ -225,10 +238,16 @@ export async function fetchNews(options: FetchNewsOptions = {}): Promise<NewsRes
     return { data: json, isRateLimited: false, isUnavailable: false };
   } catch (error) {
     return {
-      data: null,
+      data: {
+        items: [],
+        page: 1,
+        limit,
+        total: 0,
+        totalPages: 0
+      },
       isRateLimited: false,
       isUnavailable: true,
-      error: error instanceof Error ? error.message : 'Failed to reach news service'
+      error: error instanceof Error ? error.message : 'Network error'
     };
   }
 }
