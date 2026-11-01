@@ -8,7 +8,7 @@
   </p>
 
   <p>
-    <a href="./package.json"><img src="https://img.shields.io/badge/version-0.0.1-facc15?style=flat-square&labelColor=121214" alt="Version 0.0.1" /></a>
+    <a href="./package.json"><img src="https://img.shields.io/badge/version-1.0.1-facc15?style=flat-square&labelColor=121214" alt="Version 1.0.1" /></a>
     <a href="https://github.com/guimaraesdev0/Terminus/tree/staging"><img src="https://img.shields.io/badge/channel-canary-facc15?style=flat-square&labelColor=121214" alt="Channel canary" /></a>
     <a href="https://terminusdev.app/downloads"><img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-27272a?style=flat-square&labelColor=121214" alt="Platforms" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-27272a?style=flat-square&labelColor=121214" alt="MIT License" /></a>
