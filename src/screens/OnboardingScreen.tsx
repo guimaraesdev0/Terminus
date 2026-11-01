@@ -47,9 +47,9 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
     let active = true;
     window.ipcRenderer.invoke('get-system-fonts').then((fonts: string[]) => {
       if (active) setSystemFonts(Array.isArray(fonts) ? fonts.filter((font) => typeof font === 'string') : []);
-    }).catch(() => { if (active) setFontError('System fonts could not be loaded. The default font is available.'); });
+    }).catch(() => { if (active) setFontError(t('onboarding.fontError')); });
     return () => { active = false; };
-  }, []);
+  }, [t]);
   const previewTheme = (preset: Theme) => {
     const next = { ...preset,
       colors: accentChosen && theme ? { ...preset.colors, accent: theme.colors.accent, 'accent-dim': theme.colors['accent-dim'], 'accent-ghost': theme.colors['accent-ghost'] } : preset.colors,
@@ -67,10 +67,15 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
   };
   const terminalFont = theme?.terminal?.fontFamily || DEFAULT_TERMINAL_FONT_FAMILY;
   const fontOptions = [
-    { value: DEFAULT_TERMINAL_FONT_FAMILY, label: 'Default · JetBrains Mono' },
+    { value: DEFAULT_TERMINAL_FONT_FAMILY, label: t('onboarding.fontDefaultOption') },
     ...Array.from(new Set(systemFonts)).map((font) => ({ value: `"${font.replace(/"/g, '')}", monospace`, label: font }))
   ];
-  if (!fontOptions.some((font) => font.value === terminalFont)) fontOptions.unshift({ value: terminalFont, label: terminalFont.split(',')[0].replace(/"/g, '') + ' · Current' });
+  if (!fontOptions.some((font) => font.value === terminalFont)) {
+    fontOptions.unshift({
+      value: terminalFont,
+      label: `${terminalFont.split(',')[0].replace(/"/g, '')} · ${t('onboarding.fontCurrentSuffix')}`
+    });
+  }
   const finish = async (status: 'completed' | 'skipped') => {
     if (!theme || !info || busy) return;
     setBusy(true); setError(null);
@@ -79,7 +84,7 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
       if (status === 'skipped' && originalThemeRef.current) applyTheme(originalThemeRef.current);
       onFinish();
     }
-    catch (err) { setError(err instanceof Error ? err.message : 'Could not save your setup. Please try again.'); setBusy(false); }
+    catch (err) { setError(err instanceof Error ? err.message : t('onboarding.saveErrorFallback')); setBusy(false); }
   };
   const ready = Boolean(info && theme && !loadError);
   const steps = [
@@ -100,11 +105,11 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
         <div className="onboarding-shell">
           {!ready ? <div className="onboarding-loading" role="status">
             <span className="onboarding-eyebrow">TERMINUS / SETUP</span>
-            <h1>{loadError ? 'Could not load your preferences.' : 'Preparing your workspace…'}</h1>
+            <h1>{loadError ? t('onboarding.loadErrorTitle') : t('onboarding.preparingWorkspace')}</h1>
             {loadError && <><p>{loadError}</p><button type="button" className="onboarding-primary" onClick={onRetry}>{t('common.retry')}</button></>}
           </div> : <>
             <nav className="onboarding-progress" aria-label="Setup progress">
-              {steps.map((label, index) => <button type="button" key={label} disabled={busy || index > step} aria-current={index === step ? 'step' : undefined} onClick={() => setStep(index)}>
+              {steps.map((label, index) => <button type="button" key={index} disabled={busy || index > step} aria-current={index === step ? 'step' : undefined} onClick={() => setStep(index)}>
                 <span className="onboarding-step-number">{index < step ? '✓' : `0${index + 1}`}</span><span>{label}</span>
               </button>)}
             </nav>
@@ -126,7 +131,7 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
                       aria-checked={locale === 'en'}
                       aria-pressed={locale === 'en'}
                       className="onboarding-lang-btn"
-                      onClick={() => setLocale('en')}
+                      onClick={() => void setLocale('en')}
                     >
                       <USFlag width={28} height={20} />
                       <div className="onboarding-lang-info">
@@ -141,7 +146,7 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
                       aria-checked={locale === 'pt-BR'}
                       aria-pressed={locale === 'pt-BR'}
                       className="onboarding-lang-btn"
-                      onClick={() => setLocale('pt-BR')}
+                      onClick={() => void setLocale('pt-BR')}
                     >
                       <BrazilFlag width={28} height={20} />
                       <div className="onboarding-lang-info">
@@ -162,61 +167,61 @@ export function OnboardingScreen({ info, loadError, onRetry, onFinish }: Props) 
                 </div>
               </>}
               {step === 1 && <>
-                <span className="onboarding-eyebrow">MAKE IT YOURS</span>
-                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1}>Choose your environment.</h1>
-                <p className="onboarding-description">Try a theme. The whole app previews your choice immediately.</p>
-                <div className="onboarding-themes" role="group" aria-label="Theme">
+                <span className="onboarding-eyebrow">{t('onboarding.appearanceEyebrow')}</span>
+                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1}>{t('onboarding.appearanceTitle')}</h1>
+                <p className="onboarding-description">{t('onboarding.appearanceDesc')}</p>
+                <div className="onboarding-themes" role="group" aria-label={t('settings.theme')}>
                   {[DarkTheme, DefaultTheme, WhiteTheme].map((preset) => <button type="button" key={preset.name} aria-pressed={theme?.name === preset.name} disabled={busy} className="onboarding-theme" onClick={() => previewTheme(preset)}>
                     <div className="onboarding-theme-preview" aria-hidden="true" style={{ '--preview-bg': preset.colors.bg, '--preview-panel': preset.colors.panel, '--preview-fg': preset.colors.fg, '--preview-line': preset.colors.line, '--preview-accent': theme && (accentChosen || theme.name === preset.name) ? theme.colors.accent : preset.colors.accent } as CSSProperties}>
-                      <div className="onboarding-mini-top">TERMINUS <span>RUNTIME / PROJECTS</span></div>
-                      <div className="onboarding-mini-canvas"><div><span>Terminal</span><pre>{'$ agent\n> Ready to build.\n_'} </pre></div><div><span>Browser</span><pre>{'┌──────────┐\n│ TERMINUS │\n└──────────┘'}</pre></div></div>
+                      <div className="onboarding-mini-top">TERMINUS <span>RUNTIME / {t('nav.projects').toUpperCase()}</span></div>
+                      <div className="onboarding-mini-canvas"><div><span>{t('workspace.addTerminal')}</span><pre>{'$ agent\n> Ready to build.\n_'} </pre></div><div><span>{t('workspace.addBrowser')}</span><pre>{'┌──────────┐\n│ TERMINUS │\n└──────────┘'}</pre></div></div>
                     </div>
-                    <span className="onboarding-theme-caption"><span>{preset.name}<small>{preset.name === 'Dark' ? 'VS Code dark. Soft surfaces.' : preset.name === 'OLED' ? 'Deep blacks. Quiet contrast.' : 'Light surfaces. Clear detail.'}</small></span><span>{theme?.name === preset.name ? 'Selected ✓' : 'Preview →'}</span></span>
+                    <span className="onboarding-theme-caption"><span>{preset.name}<small>{preset.name === 'Dark' ? t('onboarding.themeDarkDesc') : preset.name === 'OLED' ? t('onboarding.themeOledDesc') : t('onboarding.themeWhiteDesc')}</small></span><span>{theme?.name === preset.name ? t('onboarding.themeSelected') : t('onboarding.themePreview')}</span></span>
                   </button>)}
                 </div>
                 <div className="onboarding-accent-row">
-                  <div><h2>Accent color</h2><p>Used for focus, actions and Runtime signals.</p></div>
-                  <div className="onboarding-swatches" role="group" aria-label="Accent color">
-                    {THEME_ACCENT_COLORS.map((color) => <button key={color} type="button" className="onboarding-swatch" aria-label={`Select color ${color}`} aria-pressed={theme?.colors.accent === color} disabled={busy} style={{ backgroundColor: color }} onClick={() => previewAccent(color)} />)}
-                    <label className="onboarding-custom-color"><input type="color" aria-label="Custom accent color" value={theme?.colors.accent || '#a78bfa'} disabled={busy} onChange={(event) => previewAccent(event.target.value)} /><span>Custom</span></label>
+                  <div><h2>{t('onboarding.accentTitle')}</h2><p>{t('onboarding.accentDesc')}</p></div>
+                  <div className="onboarding-swatches" role="group" aria-label={t('onboarding.accentTitle')}>
+                    {THEME_ACCENT_COLORS.map((color) => <button key={color} type="button" className="onboarding-swatch" aria-label={`${t('onboarding.accentTitle')} ${color}`} aria-pressed={theme?.colors.accent === color} disabled={busy} style={{ backgroundColor: color }} onClick={() => previewAccent(color)} />)}
+                    <label className="onboarding-custom-color"><input type="color" aria-label={t('onboarding.accentCustom')} value={theme?.colors.accent || '#a78bfa'} disabled={busy} onChange={(event) => previewAccent(event.target.value)} /><span>{t('onboarding.accentCustom')}</span></label>
                   </div>
                 </div>
                 <label className="onboarding-dot-grid"><input type="checkbox" checked={theme?.settings?.dotGrid === true} disabled={busy} onChange={(event) => {
                   if (!theme) return;
                   const next = { ...theme, settings: { ...theme.settings, dotGrid: event.target.checked } };
                   setTheme(next); applyTheme(next);
-                }} /><span>Show background dot grid</span></label>
-                <p className="onboarding-note">You can change the theme, accent color and terminal font later in Settings.</p>
+                }} /><span>{t('onboarding.showDotGrid')}</span></label>
+                <p className="onboarding-note">{t('onboarding.appearanceNote')}</p>
               </>}
               {step === 2 && theme && <>
-                <span className="onboarding-eyebrow">YOUR TERMINAL, YOUR TYPE</span>
-                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1}>Make yourself at home.</h1>
-                <p className="onboarding-description">Your real shell and profile. Choose a font that renders your prompt and icons correctly.</p>
+                <span className="onboarding-eyebrow">{t('onboarding.terminalEyebrow')}</span>
+                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1}>{t('onboarding.terminalTitle')}</h1>
+                <p className="onboarding-description">{t('onboarding.terminalDesc')}</p>
                 <div className="onboarding-terminal-layout">
                   <div className="onboarding-terminal-controls">
-                    <label htmlFor="onboarding-terminal-font">Font family</label>
+                    <label htmlFor="onboarding-terminal-font">{t('onboarding.fontFamilyLabel')}</label>
                     <Select id="onboarding-terminal-font" value={terminalFont} options={fontOptions} disabled={busy} onChange={(fontFamily) => previewTerminal({ fontFamily })} />
-                    <p className="onboarding-note">Fonts installed on your computer. Nerd fonts include extra terminal icons.</p>
+                    <p className="onboarding-note">{t('onboarding.fontNote')}</p>
                     {fontError && <p role="status" className="onboarding-note">{fontError}</p>}
-                    <label htmlFor="onboarding-terminal-size">Font size <span>px</span></label>
-                    <div className="onboarding-font-size"><input id="onboarding-terminal-size" aria-label="Terminal font size" type="number" min={MIN_TERMINAL_FONT_SIZE} max={MAX_TERMINAL_FONT_SIZE} value={theme.terminal?.fontSize || 12} disabled={busy} onChange={(event) => previewTerminal({ fontSize: Math.min(MAX_TERMINAL_FONT_SIZE, Math.max(MIN_TERMINAL_FONT_SIZE, parseInt(event.target.value, 10) || 12)) })} /><input type="range" aria-label="Terminal font size slider" min={MIN_TERMINAL_FONT_SIZE} max={MAX_TERMINAL_FONT_SIZE} value={theme.terminal?.fontSize || 12} disabled={busy} onChange={(event) => previewTerminal({ fontSize: Number(event.target.value) })} /></div>
-                    <button type="button" className="onboarding-font-reset" disabled={busy} onClick={() => previewTerminal({ fontFamily: DEFAULT_TERMINAL_FONT_FAMILY, fontSize: 12 })}>Restore terminal defaults</button>
+                    <label htmlFor="onboarding-terminal-size">{t('onboarding.fontSizeLabel')} <span>px</span></label>
+                    <div className="onboarding-font-size"><input id="onboarding-terminal-size" aria-label={t('onboarding.fontSizeLabel')} type="number" min={MIN_TERMINAL_FONT_SIZE} max={MAX_TERMINAL_FONT_SIZE} value={theme.terminal?.fontSize || 12} disabled={busy} onChange={(event) => previewTerminal({ fontSize: Math.min(MAX_TERMINAL_FONT_SIZE, Math.max(MIN_TERMINAL_FONT_SIZE, parseInt(event.target.value, 10) || 12)) })} /><input type="range" aria-label={t('onboarding.fontSizeLabel')} min={MIN_TERMINAL_FONT_SIZE} max={MAX_TERMINAL_FONT_SIZE} value={theme.terminal?.fontSize || 12} disabled={busy} onChange={(event) => previewTerminal({ fontSize: Number(event.target.value) })} /></div>
+                    <button type="button" className="onboarding-font-reset" disabled={busy} onClick={() => previewTerminal({ fontFamily: DEFAULT_TERMINAL_FONT_FAMILY, fontSize: 12 })}>{t('onboarding.restoreTerminalDefaults')}</button>
                   </div>
-                  <div className="onboarding-terminal-window"><header><span>Your terminal</span><span>Live preview</span></header><TerminalPreview theme={theme} /><footer>Temporary session · closes when you leave this step</footer></div>
+                  <div className="onboarding-terminal-window"><header><span>{t('onboarding.terminalHeaderLeft')}</span><span>{t('onboarding.terminalHeaderRight')}</span></header><TerminalPreview theme={theme} /><footer>{t('onboarding.terminalFooter')}</footer></div>
                 </div>
-                <p className="onboarding-note">These settings apply to your terminal panels. You can adjust them later in Settings.</p>
+                <p className="onboarding-note">{t('onboarding.terminalNote')}</p>
               </>}
               {step === 3 && <>
                 <pre className="onboarding-flow" aria-hidden="true">{'[ project ] ──→ [ agents ] ──→ [ results ]\n      └──────── your workspace ─────────┘'}</pre>
-                <span className="onboarding-eyebrow">YOU'RE READY</span>
-                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1}>Start with your first project.</h1>
-                <p className="onboarding-description">Open a directory, add a terminal, and start your agent. Move and resize nodes as your work grows.</p>
+                <span className="onboarding-eyebrow">{t('onboarding.readyEyebrow')}</span>
+                <h1 id="onboarding-heading" ref={headingRef} tabIndex={-1}>{t('onboarding.readyTitle')}</h1>
+                <p className="onboarding-description">{t('onboarding.readyDesc')}</p>
                 <div className="onboarding-release">
-                  <div><h2>Stay up to date.</h2><span className="onboarding-channel">{info?.channel === 'development' ? 'Development build' : `${info?.channel === 'canary' ? 'Canary' : 'Stable'} · v${info?.version}`}</span></div>
-                  <p>Stable releases are the regular version. Canary releases preview the latest changes.</p>
-                  <p>Install a newer Terminus release to update the app. Your projects and preferences remain in AppData.</p>
+                  <div><h2>{t('onboarding.stayUpToDateTitle')}</h2><span className="onboarding-channel">{info?.channel === 'development' ? t('onboarding.devBuild') : `${info?.channel === 'canary' ? t('onboarding.channelCanary') : t('onboarding.channelStable')} · v${info?.version}`}</span></div>
+                  <p>{t('onboarding.stayUpToDateP1')}</p>
+                  <p>{t('onboarding.stayUpToDateP2')}</p>
                 </div>
-                <p className="onboarding-note">The Runtime is your canvas. Settings is where you adjust appearance, voice input and notifications.</p>
+                <p className="onboarding-note">{t('onboarding.readyNote')}</p>
               </>}
             </section>
           </>}

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import type { SupportedLocale, I18nContextValue } from './types';
 import { en, type Translations } from './locales/en';
 import { ptBR } from './locales/ptBR';
@@ -7,12 +7,26 @@ import { getBehaviorSettings, setBehaviorSettings } from '../utils/behaviorServi
 export * from './types';
 export * from './flags';
 
+const LOCALE_STORAGE_KEY = 'terminus.locale';
+
 const DICTIONARIES: Record<SupportedLocale, Translations> = {
   en,
   'pt-BR': ptBR
 };
 
-let currentAppLocale: SupportedLocale = 'en';
+function readInitialLocale(): SupportedLocale {
+  try {
+    const cached = window.localStorage?.getItem(LOCALE_STORAGE_KEY);
+    if (cached === 'pt-BR' || cached === 'en') {
+      return cached;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'en';
+}
+
+let currentAppLocale: SupportedLocale = readInitialLocale();
 const localeSubscribers = new Set<(locale: SupportedLocale) => void>();
 
 export function getCurrentLocale(): SupportedLocale {
@@ -29,6 +43,11 @@ export function subscribeToLocale(fn: (locale: SupportedLocale) => void): () => 
 
 function notifyLocaleSubscribers(locale: SupportedLocale) {
   currentAppLocale = locale;
+  try {
+    window.localStorage?.setItem(LOCALE_STORAGE_KEY, locale);
+  } catch {
+    // Ignore storage access errors
+  }
   localeSubscribers.forEach((fn) => {
     try {
       fn(locale);
@@ -77,13 +96,20 @@ const I18nContext = createContext<I18nContextValue>({
 
 export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [locale, setLocaleState] = useState<SupportedLocale>(currentAppLocale);
+  const manualSelectionRef = useRef(false);
 
-  // Initialize from persisted settings
+  // Subscribe to any external locale updates and initialize from persisted settings
   useEffect(() => {
     let mounted = true;
+    const unsubscribe = subscribeToLocale((nextLocale) => {
+      if (mounted) {
+        setLocaleState(nextLocale);
+      }
+    });
+
     getBehaviorSettings()
       .then((settings) => {
-        if (!mounted) return;
+        if (!mounted || manualSelectionRef.current) return;
         const savedLocale = (settings as any)?.language;
         if (savedLocale === 'pt-BR' || savedLocale === 'en') {
           notifyLocaleSubscribers(savedLocale);
@@ -96,10 +122,12 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       mounted = false;
+      unsubscribe();
     };
   }, []);
 
   const setLocale = useCallback(async (newLocale: SupportedLocale) => {
+    manualSelectionRef.current = true;
     notifyLocaleSubscribers(newLocale);
     setLocaleState(newLocale);
     try {

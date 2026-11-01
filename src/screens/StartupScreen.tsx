@@ -5,6 +5,7 @@ import { Statusbar } from '../components/layout/Statusbar';
 import { Card } from '../components/ui/Card';
 import { AsciiLogo } from '../components/ui/AsciiLogo';
 import { Project } from '../utils/projectService';
+import { useI18n } from '../i18n';
 
 interface StartupScreenProps {
   onNavigate?: (screen: 'startup' | 'projects' | 'settings' | 'workspace' | 'missions' | 'runtime' | 'agents' | 'usage') => void;
@@ -33,6 +34,8 @@ export const StartupScreen: React.FC<StartupScreenProps> = ({
   onNewProject,
   onOpenUsage
 }) => {
+  const { t } = useI18n();
+
   return (
     <div className="flex flex-col h-full overflow-hidden relative">
       <Titlebar />
@@ -48,29 +51,29 @@ export const StartupScreen: React.FC<StartupScreenProps> = ({
       <div className="flex-1 min-h-0 flex items-center justify-center relative">
         <div className="absolute top-[18px] right-[24px] text-fg-dim text-[10.5px] tracking-[0.18em] uppercase">
           <span className="border border-line-2 py-[1px] px-1.5 text-fg-mid mr-1">CMD+N</span>
-          NEW PROJECT &nbsp;|&nbsp;
+          {t('startup.newProject').toUpperCase()} &nbsp;|&nbsp;
           <span className="border border-line-2 py-[1px] px-1.5 text-fg-mid mr-1 ml-2">CMD+O</span>
-          OPEN
+          {t('startup.openProject').toUpperCase()}
         </div>
 
         <div className="text-center">
           <AsciiLogo />
           <div className="mt-[18px] text-fg-mid tracking-[0.32em] uppercase text-[11px]">
-            Multi-Agent Engineering Runtime
+            {t('startup.tagline')}
           </div>
           <div className="mt-2 text-fg-dim tracking-[0.18em] text-[10px]">
-            // awaiting input
+            {t('startup.awaitingInput')}
           </div>
 
           <div className="mt-[42px] flex gap-[48px] justify-center text-fg-mid text-[11px] tracking-[0.16em] uppercase">
             <span>
-              Runtime<b className="text-accent ml-2 font-normal tracking-[0.06em] normal-case">{totalPanelsCount > 0 ? 'Running' : 'Idle'}</b>
+              {t('startup.runtimeStatus')}<b className="text-accent ml-2 font-normal tracking-[0.06em] normal-case">{totalPanelsCount > 0 ? t('startup.running') : t('startup.idle')}</b>
             </span>
             <span>
-              Agents<b className="text-fg ml-2 font-normal tracking-[0.06em] normal-case">Offline</b>
+              {t('startup.agentsStatus')}<b className="text-fg ml-2 font-normal tracking-[0.06em] normal-case">{t('startup.offline')}</b>
             </span>
             <span>
-              Projects<b className="text-fg ml-2 font-normal tracking-[0.06em] normal-case">{historyCount}</b>
+              {t('startup.projectsCount')}<b className="text-fg ml-2 font-normal tracking-[0.06em] normal-case">{historyCount}</b>
             </span>
           </div>
         </div>
@@ -78,39 +81,39 @@ export const StartupScreen: React.FC<StartupScreenProps> = ({
         <div className="absolute bottom-[28px] left-[32px] right-[32px] flex gap-[14px] justify-center">
           {recentProject ? (
             <Card
-              topLabelLeft="RECENT"
-              topLabelRight="LAST"
+              topLabelLeft={t('startup.cardRecentTop')}
+              topLabelRight={t('startup.cardLastTop')}
               title={recentProject.nm}
               subtitle={recentProject.pt}
-              bottomLabelLeft="open"
+              bottomLabelLeft={t('startup.cardOpenBottom')}
               bottomLabelRight={<span className="text-accent">-&gt;</span>}
               onClick={() => onOpenProject(recentProject)}
             />
           ) : (
             <Card
-              topLabelLeft="RECENT"
+              topLabelLeft={t('startup.cardRecentTop')}
               topLabelRight="-"
-              title="- no recent projects -"
-              subtitle="press CMD+N to begin"
-              bottomLabelLeft="idle"
+              title={t('startup.noRecentProjectsTitle')}
+              subtitle={t('startup.noRecentProjectsSub')}
+              bottomLabelLeft={t('startup.cardIdleBottom')}
               bottomLabelRight={<span className="text-accent">.</span>}
             />
           )}
           <Card
-            topLabelLeft="QUICK"
+            topLabelLeft={t('startup.cardQuickTop')}
             topLabelRight="CMD+N"
-            title="New Project"
-            subtitle="scaffold from template"
-            bottomLabelLeft="create"
+            title={t('startup.newProject')}
+            subtitle={t('startup.newProjectSub')}
+            bottomLabelLeft={t('startup.cardCreateBottom')}
             bottomLabelRight={<span className="text-accent">-&gt;</span>}
             onClick={onNewProject}
           />
           <Card
-            topLabelLeft="QUICK"
+            topLabelLeft={t('startup.cardQuickTop')}
             topLabelRight="CMD+O"
-            title="Open Directory"
-            subtitle="attach to existing repo"
-            bottomLabelLeft="open"
+            title={t('startup.openDirectoryTitle')}
+            subtitle={t('startup.openDirectorySub')}
+            bottomLabelLeft={t('startup.cardOpenBottom')}
             bottomLabelRight={<span className="text-accent">-&gt;</span>}
             onClick={onSelectDirectory}
           />
