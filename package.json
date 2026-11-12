@@ -7,8 +7,12 @@
   "author": "Terminus Contributors",
   "type": "module",
   "scripts": {
-    "dev": "npm run cli:build && vite",
-    "build": "tsc && npm run cli:build && vite build && npm run release:prepare && electron-builder --config electron-builder.config.cjs",
+    "dev": "node scripts/run-tauri.cjs dev",
+    "dev:web": "vite",
+    "build": "node scripts/run-tauri.cjs build",
+    "build:web": "tsc && vite build",
+    "tauri:dev": "node scripts/run-tauri.cjs dev",
+    "tauri:build": "node scripts/run-tauri.cjs build",
     "cli:build": "tsc -p cli/tsconfig.json",
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
@@ -18,12 +22,14 @@
   },
   "dependencies": {
     "@huggingface/transformers": "^4.2.0",
+    "@tauri-apps/api": "^2.12.4",
     "font-list": "^2.0.4",
     "node-pty": "^1.1.0"
   },
   "devDependencies": {
     "@fontsource/jetbrains-mono": "^5.2.8",
     "@tailwindcss/vite": "^4.3.0",
+    "@tauri-apps/cli": "^2.12.4",
     "@types/node": "^22.19.19",
     "@types/react": "^18.2.64",
     "@types/react-dom": "^18.2.21",

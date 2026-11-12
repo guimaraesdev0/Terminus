@@ -84,3 +84,7 @@ videos/
 skill/*
 !skill/terminus/
 skill/terminus/references/providers.md
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+src-tauri/gen/

@@ -9,10 +9,15 @@ const require = createRequire(import.meta.url)
 const { getChannel } = require('./scripts/release-settings.cjs')
 const buildIdentity = getChannel(process.env.TERMINUS_RELEASE_CHANNEL || 'stable')
 const buildDefine = { __TERMINUS_BUILD__: JSON.stringify(buildIdentity) }
+const useElectron = process.env.VITE_ELECTRON === '1'
 
 // https://vitejs.dev/config/
 export default defineConfig({
   define: buildDefine,
+  server: {
+    port: 5173,
+    strictPort: true,
+  },
   plugins: [
     {
       name: 'terminus-release-branding',
@@ -21,24 +26,19 @@ export default defineConfig({
     },
     react(),
     tailwindcss(),
-    electron({
-      main: {
-        // Shortcut of `build.lib.entry`.
-        entry: 'electron/main.ts',
-        vite: { define: buildDefine },
-      },
-      preload: {
-        // Shortcut of `build.rollupOptions.input`.
-        // Preload scripts may contain Web assets, so use the `build.rollupOptions.input` instead `build.lib.entry`.
-        input: path.join(__dirname, 'electron/preload.ts'),
-      },
-      // Ployfill the Electron and Node.js API for Renderer process.
-      // If you want use Node.js in Renderer process, the `nodeIntegration` needs to be enabled in the Main process.
-      // See 👉 https://github.com/electron-vite/vite-plugin-electron-renderer
-      renderer: process.env.NODE_ENV === 'test'
-        // https://github.com/electron-vite/vite-plugin-electron-renderer/issues/78#issuecomment-2053600808
-        ? undefined
-        : {},
-    }),
+    ...(useElectron
+      ? [
+          electron({
+            main: {
+              entry: 'electron/main.ts',
+              vite: { define: buildDefine },
+            },
+            preload: {
+              input: path.join(__dirname, 'electron/preload.ts'),
+            },
+            renderer: process.env.NODE_ENV === 'test' ? undefined : {},
+          }),
+        ]
+      : []),
   ],
 })
