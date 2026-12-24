@@ -62,7 +62,7 @@ function generateReadme({ version, branch, channel }) {
 
 ## Overview
 
-**Terminus** is a cross-platform desktop runtime built with Electron, React, TypeScript, and \`node-pty\`. Instead of isolating AI coding CLIs in disconnected terminal tabs, Terminus places real shells, AI agents, Chromium browsers, Android emulators, and shared scratchpads onto a single infinite spatial canvas.
+**Terminus** is a cross-platform desktop runtime built with React, TypeScript, Rust, and Tauri. Instead of isolating AI coding CLIs in disconnected terminal tabs, Terminus places real shells, AI agents, browser portals, Android emulators, and shared scratchpads onto a single infinite spatial canvas.
 
 Every node on the canvas operates locally on your machine. Permissions between nodes are defined visually by the connections you draw on the canvas and enforced at the runtime level through cryptographically scoped session tokens and the bundled \`terminus\` CLI.
 
@@ -174,26 +174,27 @@ terminus mission task-update <missionId> <taskId> --rev 2 --status completed --e
 
 \`\`\`text
 .
-├── cli/
-│   └── terminus.ts                 # Standalone CLI compiled to dist-cli/terminus.js
-├── electron/
-│   ├── main.ts                     # Electron main process, PTY manager, HTTP Runtime Bridge
-│   ├── preload.ts                  # Context-isolated renderer bridge
-│   └── services/                   # Scoped auth, agent launch, ADB, CDP network, missions, STT, token usage
+├── src-tauri/
+│   ├── src/                        # Rust + Tauri backend, PTY manager, HTTP Runtime Bridge, native CLI
+│   └── tauri.conf.json             # App identity, window, and bundle configuration
 ├── public/
 │   ├── prod-icon.png               # Stable channel application icon (main)
 │   └── canary-icon.png             # Canary channel application icon (staging)
 ├── scripts/
+│   ├── run-tauri.cjs               # Starts Tauri with the local Cargo toolchain
 │   ├── prepare-release.cjs         # Channel icon resampler and build asset generator
 │   ├── release-settings.cjs        # Channel identity and version resolver (stable vs canary)
-│   ├── sync-readme.cjs             # Synchronizes README icon, channel badge, and package.json version
-│   └── after-pack.cjs              # Prunes unused cross-platform native binaries before packaging
+│   ├── set-release-version.cjs     # Writes the release version into package.json, Cargo.toml, and tauri.conf.json
+│   ├── prepare-tauri-release.cjs   # Applies channel identity to the Tauri bundle
+│   ├── collect-tauri-artifacts.cjs # Renames Tauri bundles to the GitHub Release / landing filenames
+│   └── sync-readme.cjs             # Synchronizes README icon, channel badge, and package.json version
 ├── skill/
 │   └── terminus/                   # Built-in agent skill and CLI command reference installed into harness
 └── src/
+    ├── tauriBridge.ts              # Maps window.ipcRenderer onto Tauri IPC
     ├── components/                 # Spatial canvas nodes (Terminal, Browser, Android, Notepad) & UI
     ├── domain/                     # Zod schemas for runtime sessions, missions, profiles, and settings
-    ├── screens/                    # Workspace canvas, Missions, Agents, Usage, and Settings screens
+    ├── screens/                    # Workspace canvas, Missions, Memory, Agents, Usage, and Settings screens
     └── utils/                      # Layout math, auto-update client, hotkeys, and speech services
 \`\`\`
 
@@ -204,6 +205,7 @@ terminus mission task-update <missionId> <taskId> --rev 2 --status completed --e
 ### Prerequisites
 - **Node.js** 20 or newer
 - **npm** 10 or newer
+- **Rust** stable, with the Tauri v2 platform prerequisites
 - **ADB** (optional, required only for Android device nodes)
 
 ### Local Development
@@ -212,7 +214,7 @@ terminus mission task-update <missionId> <taskId> --rev 2 --status completed --e
 # Install dependencies
 npm install
 
-# Build the bundled terminus CLI and start the Vite + Electron dev environment
+# Start the Vite renderer and the Rust + Tauri desktop app
 npm run dev
 \`\`\`
 
@@ -225,7 +227,7 @@ npm run release:test
 # Synchronize README badges and channel icon with package.json
 npm run readme:sync
 
-# Type-check, build CLI and renderer bundles, and package native OS installer
+# Type-check the renderer and package the native Tauri installer
 npm run build
 \`\`\`
 
