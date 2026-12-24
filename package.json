@@ -1,7 +1,7 @@
 {
   "name": "terminus",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Canvas-native multi-agent terminal orchestrator for AI coding CLIs, browser portals, and Android devices.",
   "license": "MIT",
   "author": "Terminus Contributors",
@@ -17,6 +17,9 @@
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
     "release:prepare": "node scripts/prepare-release.cjs",
+    "release:version": "node scripts/set-release-version.cjs",
+    "release:tauri": "node scripts/prepare-tauri-release.cjs",
+    "release:collect": "node scripts/collect-tauri-artifacts.cjs",
     "release:test": "node --test scripts/release-settings.test.cjs",
     "readme:sync": "node scripts/sync-readme.cjs"
   },

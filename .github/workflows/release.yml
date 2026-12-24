@@ -1,4 +1,5 @@
-# Builds Terminus for Windows, macOS and Linux and publishes installers directly to GitHub Releases per channel.
+# Builds Terminus with Tauri for Windows, macOS and Linux and publishes installers
+# directly to GitHub Releases per channel.
 # Does not use actions/upload-artifact, avoiding GitHub Actions artifact storage quota limits.
 #
 #   push staging -> canary: GitHub pre-release vX.Y.Z-canary.N
@@ -59,13 +60,16 @@ jobs:
           platforms="${INPUT_PLATFORMS:-${VAR_PLATFORMS:-windows,macos,linux}}"
           matrix=$(PLATFORMS="$platforms" node -e '
             const all = [
-              { name: "windows", os: "windows-latest", target: "--win nsis --x64" },
-              { name: "macos", os: "macos-latest", target: "--mac dmg zip --arm64 --x64" },
-              { name: "linux", os: "ubuntu-latest", target: "--linux AppImage --x64" }
+              { name: "windows", os: "windows-latest", platform: "windows", arch: "x64", rustTarget: "x86_64-pc-windows-msvc", cross: false, bundles: "nsis" },
+              { name: "macos-arm64", os: "macos-latest", platform: "macos", arch: "arm64", rustTarget: "aarch64-apple-darwin", cross: false, bundles: "dmg,app" },
+              { name: "macos-x64", os: "macos-latest", platform: "macos", arch: "x64", rustTarget: "x86_64-apple-darwin", cross: true, bundles: "dmg,app" },
+              { name: "linux", os: "ubuntu-latest", platform: "linux", arch: "x64", rustTarget: "x86_64-unknown-linux-gnu", cross: false, bundles: "appimage" }
             ];
             const raw = (process.env.PLATFORMS || "all").toLowerCase();
             const wanted = raw.split(",").map(s => s.trim()).filter(Boolean);
-            const picked = raw.includes("all") ? all : all.filter(p => wanted.includes(p.name));
+            const picked = raw.includes("all")
+              ? all
+              : all.filter(p => wanted.includes(p.name) || wanted.includes(p.platform) || (p.platform === "macos" && wanted.includes("macos")));
             process.stdout.write(JSON.stringify(picked.length ? picked : all));
           ')
           echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
@@ -95,7 +99,9 @@ jobs:
       TERMINUS_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
       TERMINUS_UPDATE_URL: ${{ vars.TERMINUS_UPDATE_URL || 'https://terminusdev.app/api/releases' }}
       VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://terminusdev.app/api' }}
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      TERMINUS_BUNDLE_PLATFORM: ${{ matrix.platform }}
+      TERMINUS_BUNDLE_ARCH: ${{ matrix.arch }}
+      TERMINUS_BUNDLE_TARGET: ${{ matrix.cross && matrix.rustTarget || '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -104,12 +110,25 @@ jobs:
           node-version: 20
           cache: npm
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rustTarget }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Linux Tauri dependencies
+        if: ${{ matrix.platform == 'linux' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+
       - name: Install dependencies
         run: npm ci
 
       - name: Set version
-        shell: bash
-        run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+        run: node scripts/set-release-version.cjs "$VERSION"
 
       - name: Test release configuration
         run: npm run release:test
@@ -117,20 +136,24 @@ jobs:
       - name: Prepare channel icons
         run: npm run release:prepare
 
+      - name: Prepare Tauri channel identity
+        run: node scripts/prepare-tauri-release.cjs
+
       - name: Type check
-        run: npx tsc
+        run: npx tsc --noEmit
 
-      - name: Build CLI and app bundles
-        run: |
-          npm run cli:build
-          npx vite build
-
-      - name: Package
+      - name: Build Tauri bundles
         shell: bash
-        run: >
-          npx electron-builder ${{ matrix.target }}
-          --config electron-builder.config.cjs
-          --publish never
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.cross }}" = "true" ]; then
+            node scripts/run-tauri.cjs build --bundles "${{ matrix.bundles }}" --target "${{ matrix.rustTarget }}"
+          else
+            node scripts/run-tauri.cjs build --bundles "${{ matrix.bundles }}"
+          fi
+
+      - name: Collect release artifacts
+        run: node scripts/collect-tauri-artifacts.cjs
 
       - name: Publish ${{ matrix.name }} installers to GitHub Release
         if: ${{ needs.version.outputs.publish == 'true' }}
@@ -147,5 +170,3 @@ jobs:
             release/${{ needs.version.outputs.version }}/*.dmg
             release/${{ needs.version.outputs.version }}/*.zip
             release/${{ needs.version.outputs.version }}/*.AppImage
-            release/${{ needs.version.outputs.version }}/*.blockmap
-            release/${{ needs.version.outputs.version }}/*.yml
