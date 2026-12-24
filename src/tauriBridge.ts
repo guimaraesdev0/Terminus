@@ -503,6 +503,52 @@ export function installTauriBridge(): void {
       saveCrashReport: (report: unknown) => ipcInvoke('save-crash-report', report)
     };
   }
+
+  // Native WebView zoom shortcuts (Ctrl/Cmd + / - / 0) matching Electron's before-input-event
+  let currentZoomLevel = 0;
+  window.addEventListener(
+    'keydown',
+    (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || event.altKey) return;
+
+      const isZoomIn =
+        event.key === '+' ||
+        event.key === '=' ||
+        event.code === 'Equal' ||
+        event.code === 'NumpadAdd';
+      const isZoomOut =
+        event.key === '-' ||
+        event.key === '_' ||
+        event.code === 'Minus' ||
+        event.code === 'NumpadSubtract';
+      const isZoomReset = event.key === '0' || event.code === 'Numpad0';
+
+      if (isZoomIn) {
+        event.preventDefault();
+        event.stopPropagation();
+        void ipcInvoke('window-zoom-in')
+          .then((res) => {
+            if (typeof res?.level === 'number') currentZoomLevel = res.level;
+          })
+          .catch(() => undefined);
+      } else if (isZoomOut) {
+        event.preventDefault();
+        event.stopPropagation();
+        void ipcInvoke('window-zoom-out')
+          .then((res) => {
+            if (typeof res?.level === 'number') currentZoomLevel = res.level;
+          })
+          .catch(() => undefined);
+      } else if (isZoomReset && currentZoomLevel !== 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        currentZoomLevel = 0;
+        void ipcInvoke('window-zoom-reset').catch(() => undefined);
+      }
+    },
+    { capture: true }
+  );
 }
 
 installTauriBridge();

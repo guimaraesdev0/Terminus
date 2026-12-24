@@ -99,6 +99,7 @@ pub struct AppState {
     pub dispatched_missions: Arc<Mutex<HashSet<String>>>,
     pub minimize_to_close: Arc<Mutex<bool>>,
     pub is_quitting: Arc<Mutex<bool>>,
+    pub zoom_level: Arc<Mutex<f64>>,
 }
 
 impl AppState {

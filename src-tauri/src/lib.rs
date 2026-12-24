@@ -63,6 +63,32 @@ async fn ipc_invoke(
             }
             Ok(Value::Null)
         }
+        "window-zoom-in" => {
+            let mut level = state.zoom_level.lock().unwrap();
+            *level = (*level + 0.5).clamp(-4.0, 5.0);
+            let factor = 1.2_f64.powf(*level);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_zoom(factor);
+            }
+            Ok(json!({ "level": *level, "factor": factor }))
+        }
+        "window-zoom-out" => {
+            let mut level = state.zoom_level.lock().unwrap();
+            *level = (*level - 0.5).clamp(-4.0, 5.0);
+            let factor = 1.2_f64.powf(*level);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_zoom(factor);
+            }
+            Ok(json!({ "level": *level, "factor": factor }))
+        }
+        "window-zoom-reset" => {
+            let mut level = state.zoom_level.lock().unwrap();
+            *level = 0.0;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_zoom(1.0);
+            }
+            Ok(json!({ "level": 0.0, "factor": 1.0 }))
+        }
 
         // System & metadata
         "get-version" => Ok(json!(app.package_info().version.to_string())),
