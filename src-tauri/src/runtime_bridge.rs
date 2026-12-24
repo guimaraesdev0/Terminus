@@ -10,6 +10,7 @@ use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -82,6 +83,10 @@ async fn handle_connection(
             START_PAGE_HTML.as_bytes(),
         )
         .await;
+    }
+
+    if method == "GET" && path.starts_with("/browser-proxy") {
+        return handle_browser_proxy(&mut stream, path).await;
     }
 
     if method != "POST" || path != "/runtime" {
@@ -1283,5 +1288,131 @@ async fn handle_android_action(
             Ok(json!({ "panelId": panel_id, "output": out }))
         }
         _ => Err((500, format!("Unsupported Android action: {}", action))),
+    }
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn query_param(path: &str, key: &str) -> Option<String> {
+    let query = path.split_once('?')?.1;
+    for pair in query.split('&') {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        if k == key {
+            return Some(percent_decode(v));
+        }
+    }
+    None
+}
+
+async fn handle_browser_proxy(stream: &mut TcpStream, path: &str) -> Result<(), String> {
+    let Some(target_url) = query_param(path, "url").filter(|u| !u.trim().is_empty()) else {
+        return write_http_response(stream, 400, "text/plain; charset=utf-8", b"Missing url").await;
+    };
+    if target_url.starts_with("terminus://") || target_url.starts_with("about:") {
+        return write_http_response(
+            stream,
+            200,
+            "text/html; charset=utf-8",
+            START_PAGE_HTML.as_bytes(),
+        )
+        .await;
+    }
+    if !target_url.starts_with("http://") && !target_url.starts_with("https://") {
+        let msg = format!("Unsupported URL scheme: {}", target_url);
+        return write_http_response(stream, 400, "text/plain; charset=utf-8", msg.as_bytes()).await;
+    }
+
+    let url_clone = target_url.clone();
+    let fetched = tokio::task::spawn_blocking(move || {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(8))
+            .timeout_read(Duration::from_secs(15))
+            .build();
+        let req = agent
+            .get(&url_clone)
+            .set(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            )
+            .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+        match req.call() {
+            Ok(resp) => {
+                let final_url = resp.get_url().to_string();
+                let ct = resp.content_type().to_string();
+                let mut data = Vec::new();
+                let _ = std::io::Read::take(resp.into_reader(), 10 * 1024 * 1024)
+                    .read_to_end(&mut data);
+                Ok((200u16, ct, final_url, data))
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let final_url = resp.get_url().to_string();
+                let ct = resp.content_type().to_string();
+                let mut data = Vec::new();
+                let _ = std::io::Read::take(resp.into_reader(), 2 * 1024 * 1024)
+                    .read_to_end(&mut data);
+                Ok((code, ct, final_url, data))
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    match fetched {
+        Ok((status, content_type, final_url, bytes)) => {
+            if content_type.contains("text/html") {
+                let html = String::from_utf8_lossy(&bytes).to_string();
+                let base_tag = format!("<base href=\"{}\">", final_url.replace('"', "&quot;"));
+                let rewritten = if let Some(idx) = html.to_ascii_lowercase().find("<head>") {
+                    let insert_at = idx + 6;
+                    format!("{}{}{}", &html[..insert_at], base_tag, &html[insert_at..])
+                } else {
+                    format!("{}{}", base_tag, html)
+                };
+                write_http_response(
+                    stream,
+                    status,
+                    "text/html; charset=utf-8",
+                    rewritten.as_bytes(),
+                )
+                .await
+            } else {
+                let ct = if content_type.is_empty() {
+                    "application/octet-stream"
+                } else {
+                    content_type.as_str()
+                };
+                write_http_response(stream, status, ct, &bytes).await
+            }
+        }
+        Err(err) => {
+            let html = format!(
+                "<!doctype html><html><body style='background:#0b0c0e;color:#d4d4d8;font-family:monospace;padding:24px'><h3>Failed to load {}</h3><pre style='color:#f87171'>{}</pre></body></html>",
+                target_url, err
+            );
+            write_http_response(stream, 502, "text/html; charset=utf-8", html.as_bytes()).await
+        }
     }
 }

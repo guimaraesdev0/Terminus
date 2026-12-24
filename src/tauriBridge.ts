@@ -36,96 +36,187 @@ const toWhisperLanguage = (language: string): string =>
   WHISPER_LANGUAGE_ALIASES[language] || language.split('-')[0] || 'en';
 
 let cachedStartPageUrl: string | null = null;
+let cachedBridgeOrigin: string | null = null;
 let nextWebContentsId = 100;
+let nextExecId = 1;
 
 function enhanceWebviewElement(el: HTMLElement): void {
   if ((el as any).__terminusEnhanced) return;
   (el as any).__terminusEnhanced = true;
 
+  el.style.display = 'block';
+  el.style.backgroundColor = '#050505';
+
   const iframe = document.createElement('iframe');
   iframe.style.width = '100%';
   iframe.style.height = '100%';
   iframe.style.border = 'none';
-  iframe.setAttribute(
-    'sandbox',
-    'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads'
-  );
+  iframe.style.display = 'block';
+  iframe.style.backgroundColor = '#050505';
 
-  let currentUrl = 'terminus://start';
+  let currentUrl = '';
+  let currentTitle = 'Terminus — Browser';
   let loading = false;
   let historyStack: string[] = [];
   let historyIndex = -1;
+  let panelId = 'default';
   const webContentsId = nextWebContentsId++;
+  const pendingExecs = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+  const extractPanelId = () => {
+    const part = el.getAttribute('partition') || '';
+    const prefix = 'persist:terminus-browser-';
+    if (part.startsWith(prefix)) {
+      panelId = part.slice(prefix.length) || 'default';
+    }
+  };
 
   const resolveTargetUrl = (url: string): string => {
-    if (url === 'terminus://start') {
-      return cachedStartPageUrl || 'about:blank';
+    extractPanelId();
+    if (!url || url.startsWith('terminus://')) {
+      return cachedStartPageUrl || '/browser-start.html';
+    }
+    if (url === 'about:blank') {
+      return 'about:blank';
+    }
+    try {
+      const parsed = new URL(url);
+      const isLocal =
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === '[::1]';
+      if (!isLocal && cachedBridgeOrigin) {
+        return `${cachedBridgeOrigin}/browser-proxy?panelId=${encodeURIComponent(panelId)}&url=${encodeURIComponent(url)}`;
+      }
+    } catch {
+      // Fall through
     }
     return url;
   };
 
-  const ensureIframeAttached = () => {
-    if (!iframe.parentElement) {
-      el.style.display = 'block';
-      el.appendChild(iframe);
+  window.addEventListener('message', (event) => {
+    if (!iframe.contentWindow || event.source !== iframe.contentWindow) return;
+    const data = event.data;
+    if (!data || typeof data !== 'object') return;
+
+    if (data.__terminusType === 'title' && typeof data.title === 'string') {
+      currentTitle = data.title || currentUrl;
+    } else if (data.__terminusType === 'console' && typeof data.message === 'string') {
+      const consoleEvt = new CustomEvent('console-message');
+      Object.assign(consoleEvt, { message: data.message });
+      el.dispatchEvent(consoleEvt);
+    } else if (data.__terminusType === 'navigate' && typeof data.url === 'string') {
+      void loadURL(data.url);
+    } else if (data.__terminusType === 'exec-js-result' && typeof data.execId === 'number') {
+      const pending = pendingExecs.get(data.execId);
+      if (pending) {
+        pendingExecs.delete(data.execId);
+        if (typeof data.title === 'string' && data.title) {
+          currentTitle = data.title;
+        }
+        if (data.ok) {
+          pending.resolve(data.result);
+        } else {
+          pending.reject(new Error(data.error || 'Script execution failed'));
+        }
+      }
     }
-  };
+  });
 
   iframe.addEventListener('load', () => {
     loading = false;
+    try {
+      if (iframe.contentDocument?.title) {
+        currentTitle = iframe.contentDocument.title;
+      }
+    } catch {
+      // Cross-origin frame
+    }
+    const navUrl = currentUrl || 'terminus://browser/start';
     const navEvent = new CustomEvent('did-navigate', {
-      detail: { url: currentUrl, isMainFrame: true }
+      detail: { url: navUrl, isMainFrame: true }
     });
-    Object.assign(navEvent, { url: currentUrl, isMainFrame: true });
+    Object.assign(navEvent, { url: navUrl, isMainFrame: true });
     el.dispatchEvent(navEvent);
     el.dispatchEvent(new CustomEvent('dom-ready'));
   });
 
-  const loadURL = async (url: string): Promise<void> => {
-    ensureIframeAttached();
-    loading = true;
-    currentUrl = url;
-    if (historyStack[historyIndex] !== url) {
-      historyStack = historyStack.slice(0, historyIndex + 1);
-      historyStack.push(url);
-      historyIndex = historyStack.length - 1;
+  const performNavigation = (url: string) => {
+    if (!el.isConnected) {
+      requestAnimationFrame(() => performNavigation(url));
+      return;
+    }
+    if (!iframe.parentElement) {
+      el.appendChild(iframe);
     }
     iframe.src = resolveTargetUrl(url);
+  };
+
+  const loadURL = async (url: string): Promise<void> => {
+    const target = url || 'terminus://browser/start';
+    loading = true;
+    currentUrl = target;
+    if (historyStack[historyIndex] !== target) {
+      historyStack = historyStack.slice(0, historyIndex + 1);
+      historyStack.push(target);
+      historyIndex = historyStack.length - 1;
+    }
+    performNavigation(target);
   };
 
   const origSetAttribute = el.setAttribute.bind(el);
   el.setAttribute = (name: string, value: string) => {
     origSetAttribute(name, value);
-    if (name.toLowerCase() === 'src' && value && historyStack.length === 0) {
-      void loadURL(value);
+    if (name.toLowerCase() === 'src' && value) {
+      if (!currentUrl || currentUrl !== value) {
+        void loadURL(value);
+      }
     }
   };
 
+  Object.defineProperty(el, 'src', {
+    get() {
+      return currentUrl || 'terminus://browser/start';
+    },
+    set(value: string) {
+      if (value) {
+        origSetAttribute('src', value);
+        if (!currentUrl || currentUrl !== value) {
+          void loadURL(value);
+        }
+      }
+    },
+    configurable: true
+  });
+
+  requestAnimationFrame(() => {
+    if (!currentUrl) {
+      const initialAttr = el.getAttribute('src');
+      void loadURL(initialAttr || 'terminus://browser/start');
+    }
+  });
+
   Object.assign(el, {
     loadURL,
-    getURL: () => currentUrl,
+    getURL: () => currentUrl || 'terminus://browser/start',
     getTitle: () => {
       try {
-        return iframe.contentDocument?.title || currentUrl;
+        return iframe.contentDocument?.title || currentTitle || currentUrl;
       } catch {
-        return currentUrl;
+        return currentTitle || currentUrl;
       }
     },
     isLoading: () => loading,
     reload: () => {
       loading = true;
-      try {
-        iframe.contentWindow?.location.reload();
-      } catch {
-        iframe.src = resolveTargetUrl(currentUrl);
-      }
+      performNavigation(currentUrl || 'terminus://browser/start');
     },
     canGoBack: () => historyIndex > 0,
     goBack: () => {
       if (historyIndex <= 0) return false;
       historyIndex -= 1;
       currentUrl = historyStack[historyIndex];
-      iframe.src = resolveTargetUrl(currentUrl);
+      performNavigation(currentUrl);
       return true;
     },
     canGoForward: () => historyIndex < historyStack.length - 1,
@@ -133,7 +224,7 @@ function enhanceWebviewElement(el: HTMLElement): void {
       if (historyIndex >= historyStack.length - 1) return false;
       historyIndex += 1;
       currentUrl = historyStack[historyIndex];
-      iframe.src = resolveTargetUrl(currentUrl);
+      performNavigation(currentUrl);
       return true;
     },
     getWebContentsId: () => webContentsId,
@@ -144,22 +235,42 @@ function enhanceWebviewElement(el: HTMLElement): void {
           const style = doc.createElement('style');
           style.textContent = css;
           doc.head?.appendChild(style);
+          return 'style-id';
         }
       } catch {
         // Cross-origin frame
       }
+      iframe.contentWindow?.postMessage({ __terminusType: 'insert-css', css }, '*');
       return 'style-id';
     },
     executeJavaScript: async (code: string) => {
       try {
         const win = iframe.contentWindow as any;
-        if (win && typeof win.eval === 'function') {
+        if (win && win.document && typeof win.eval === 'function') {
           return await win.eval(code);
         }
       } catch {
-        // Cross-origin frame
+        // Use postMessage bridge when frame is on bridge origin
       }
-      return null;
+      if (!iframe.contentWindow) return null;
+      const execId = nextExecId++;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          pendingExecs.delete(execId);
+          resolve(null);
+        }, 5000);
+        pendingExecs.set(execId, {
+          resolve: (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          reject: (err) => {
+            clearTimeout(timer);
+            reject(err);
+          }
+        });
+        iframe.contentWindow?.postMessage({ __terminusType: 'exec-js', execId, code }, '*');
+      });
     },
     capturePage: async () => {
       const canvas = document.createElement('canvas');
@@ -167,11 +278,11 @@ function enhanceWebviewElement(el: HTMLElement): void {
       canvas.height = Math.max(240, el.clientHeight || 600);
       const ctx = canvas.getContext('2d');
       if (ctx) {
-        ctx.fillStyle = '#09090b';
+        ctx.fillStyle = '#050505';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.fillStyle = '#e4e4e7';
+        ctx.fillStyle = '#e6e6e6';
         ctx.font = '13px monospace';
-        ctx.fillText(`Terminus Browser Portal: ${currentUrl}`, 20, 36);
+        ctx.fillText(`Terminus Browser Portal: ${currentUrl || 'terminus://start'}`, 20, 36);
       }
       return {
         toDataURL: () => canvas.toDataURL('image/png')
@@ -255,11 +366,12 @@ export function installTauriBridge(): void {
   if (typeof document !== 'undefined') {
     const origCreateElement = document.createElement.bind(document);
     document.createElement = function (tagName: string, options?: ElementCreationOptions): HTMLElement {
-      const el = origCreateElement(tagName, options);
       if (typeof tagName === 'string' && tagName.toLowerCase() === 'webview') {
-        enhanceWebviewElement(el);
+        const div = origCreateElement('div', options);
+        enhanceWebviewElement(div);
+        return div;
       }
-      return el;
+      return origCreateElement(tagName, options);
     } as typeof document.createElement;
   }
 
@@ -335,6 +447,11 @@ export function installTauriBridge(): void {
     const res = await invoke<any>('ipc_invoke', { channel, args });
     if (channel === 'browser:prepare' && res?.startUrl) {
       cachedStartPageUrl = res.startUrl;
+      try {
+        cachedBridgeOrigin = new URL(res.startUrl).origin;
+      } catch {
+        cachedBridgeOrigin = null;
+      }
     }
     return res;
   };
