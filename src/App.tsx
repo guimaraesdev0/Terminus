@@ -166,10 +166,26 @@ function App() {
   }, [runtimeSessions]);
 
   useEffect(() => {
-    window.ipcRenderer.invoke('sync-runtime-sessions', runtimeSessions).catch((error) => {
-      console.error('Failed to sync runtime sessions:', error);
-    });
+    const timer = window.setTimeout(() => {
+      window.ipcRenderer.invoke('sync-runtime-sessions', runtimeSessions).catch((error) => {
+        console.error('Failed to sync runtime sessions:', error);
+      });
+    }, 280);
+    return () => window.clearTimeout(timer);
   }, [runtimeSessions]);
+
+  useEffect(() => {
+    const flushRuntimeSessions = () => {
+      window.ipcRenderer.invoke('sync-runtime-sessions', runtimeSessionsRef.current).catch(() => undefined);
+    };
+    window.addEventListener('pagehide', flushRuntimeSessions);
+    window.addEventListener('beforeunload', flushRuntimeSessions);
+    return () => {
+      window.removeEventListener('pagehide', flushRuntimeSessions);
+      window.removeEventListener('beforeunload', flushRuntimeSessions);
+      flushRuntimeSessions();
+    };
+  }, []);
 
   useEffect(() => {
     window.ipcRenderer.invoke('sync-active-project', activeProject?.pt || null).catch((error) => {

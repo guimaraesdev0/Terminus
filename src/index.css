@@ -327,20 +327,25 @@ body,
 }
 
 .runtime-canvas-surface {
-  transition: transform 80ms ease-out;
+  transform-origin: 0 0;
 }
 
-.runtime-canvas-surface.is-interacting {
+.runtime-canvas-surface.is-interacting,
+.runtime-canvas-viewport.is-panning .runtime-canvas-surface {
   will-change: transform;
 }
 
 .runtime-canvas-surface.is-interacting webview,
-.runtime-canvas-surface.is-connecting webview {
+.runtime-canvas-surface.is-connecting webview,
+.runtime-canvas-viewport.is-panning webview,
+.runtime-canvas-surface.is-interacting iframe,
+.runtime-canvas-viewport.is-panning iframe {
   pointer-events: none !important;
 }
 
 .runtime-canvas-surface.is-interacting .panel-browser-overlay,
-.runtime-canvas-surface.is-connecting .panel-browser-overlay {
+.runtime-canvas-surface.is-connecting .panel-browser-overlay,
+.runtime-canvas-viewport.is-panning .panel-browser-overlay {
   display: block !important;
   pointer-events: auto;
 }

@@ -126,6 +126,171 @@ const isCanvasPrimitive = (type: AddNodeType): type is CanvasItemType => (
 const getPanelWidth = (colSpan = 3) => Math.max(320, Math.round(PANEL_COLUMN_WIDTH * colSpan));
 const getPanelHeight = (rowSpan = 1) => Math.max(220, Math.round(PANEL_NODE_HEIGHT * rowSpan));
 
+type DragPreview = {
+  panels: Record<string, { x: number; y: number }>;
+  items: Record<string, { x: number; y: number }>;
+};
+
+type PanelFrame = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  spanW: number;
+  spanH: number;
+};
+
+interface CanvasPanelNodeProps {
+  panel: AgentPanel;
+  frame: PanelFrame;
+  zIndex: number;
+  isSelected: boolean;
+  isMultiSelected: boolean;
+  draftSide: RuntimeConnectionSide | null;
+  onPanelPointerDown: (event: React.PointerEvent, panel: AgentPanel) => void;
+  onPanelContextMenu: (event: React.MouseEvent, panelId: string) => void;
+  onStartConnection: (
+    event: React.PointerEvent,
+    panelId: string,
+    frame: PanelFrame,
+    side: RuntimeConnectionSide
+  ) => void;
+  onClose: (panelId: string) => void;
+  onToggleSize: (panelId: string) => void;
+  onUpdateSpans: (panelId: string, colSpan: number, rowSpan: number) => void;
+  onManualResize: (panelId: string, colSpan: number, rowSpan: number) => void;
+  onPanelResize: (panelId: string, width: number, height: number, deltaX: number, deltaY: number) => void;
+  onSelectPanel: (panelId: string) => void;
+  onBrowserNavigate: (panelId: string, url: string) => void;
+  onBrowserContextMenu: (panelId: string, x: number, y: number) => void;
+  onNotepadContentChange: (panelId: string, content: string) => void;
+  onNotepadTitleChange: (panelId: string, title: string) => void;
+}
+
+const canvasPanelNodePropsEqual = (prev: CanvasPanelNodeProps, next: CanvasPanelNodeProps) => (
+  prev.panel === next.panel &&
+  prev.zIndex === next.zIndex &&
+  prev.isSelected === next.isSelected &&
+  prev.isMultiSelected === next.isMultiSelected &&
+  prev.draftSide === next.draftSide &&
+  prev.frame.x === next.frame.x &&
+  prev.frame.y === next.frame.y &&
+  prev.frame.w === next.frame.w &&
+  prev.frame.h === next.frame.h &&
+  prev.onPanelPointerDown === next.onPanelPointerDown &&
+  prev.onPanelContextMenu === next.onPanelContextMenu &&
+  prev.onStartConnection === next.onStartConnection &&
+  prev.onClose === next.onClose &&
+  prev.onToggleSize === next.onToggleSize &&
+  prev.onUpdateSpans === next.onUpdateSpans &&
+  prev.onManualResize === next.onManualResize &&
+  prev.onPanelResize === next.onPanelResize &&
+  prev.onSelectPanel === next.onSelectPanel &&
+  prev.onBrowserNavigate === next.onBrowserNavigate &&
+  prev.onBrowserContextMenu === next.onBrowserContextMenu &&
+  prev.onNotepadContentChange === next.onNotepadContentChange &&
+  prev.onNotepadTitleChange === next.onNotepadTitleChange
+);
+
+const CanvasPanelNode = React.memo(({
+  panel,
+  frame,
+  zIndex,
+  isSelected,
+  isMultiSelected,
+  draftSide,
+  onPanelPointerDown,
+  onPanelContextMenu,
+  onStartConnection,
+  onClose,
+  onToggleSize,
+  onUpdateSpans,
+  onManualResize,
+  onPanelResize,
+  onSelectPanel,
+  onBrowserNavigate,
+  onBrowserContextMenu,
+  onNotepadContentChange,
+  onNotepadTitleChange
+}: CanvasPanelNodeProps) => {
+  const handleResize = useCallback((id: string, width: number, height: number, deltaX: number, deltaY: number) => {
+    onPanelResize(id, width, height, deltaX, deltaY);
+  }, [onPanelResize]);
+  const handleContextMenu = useCallback((event: React.MouseEvent) => {
+    onPanelContextMenu(event, panel.id);
+  }, [onPanelContextMenu, panel.id]);
+
+  return (
+    <div
+      className={`runtime-canvas-node absolute ${isMultiSelected ? 'is-multi-selected' : ''}`}
+      data-panel-id={panel.id}
+      style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h, zIndex }}
+      onPointerDownCapture={(event) => onPanelPointerDown(event, panel)}
+      onContextMenu={handleContextMenu}
+    >
+      {(['top', 'right', 'bottom', 'left'] as const).map((side) => {
+        const isDraftSource = draftSide === side;
+        const positionClass =
+          side === 'top'
+            ? 'top-0 left-1/2 -translate-x-1/2 -translate-y-1/2'
+            : side === 'bottom'
+              ? 'bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2'
+              : side === 'left'
+                ? 'left-0 top-1/2 -translate-x-1/2 -translate-y-1/2'
+                : 'right-0 top-1/2 translate-x-1/2 -translate-y-1/2';
+
+        return (
+          <button
+            key={side}
+            type="button"
+            title={`Drag to connect from ${panel.name} (${side})`}
+            data-panel-id={panel.id}
+            data-side={side}
+            className={`runtime-connect-handle absolute ${positionClass} z-[230] h-[20px] w-[20px] border bg-panel text-[12px] leading-none flex items-center justify-center cursor-crosshair transition-transform ${
+              isDraftSource
+                ? 'border-accent text-accent bg-accent/20 scale-110'
+                : 'border-line-2 text-fg-mid hover:border-accent hover:text-accent hover:scale-110'
+            }`}
+            onPointerDown={(event) => {
+              onStartConnection(event, panel.id, frame, side);
+            }}
+          />
+        );
+      })}
+      {panel.type === 'notepad' ? (
+        <NotepadPanel
+          panel={panel}
+          isSelected={isSelected}
+          onClose={onClose}
+          onToggleSize={onToggleSize}
+          onResize={handleResize}
+          onSelectPanel={onSelectPanel}
+          onContextMenu={handleContextMenu}
+          onContentChange={onNotepadContentChange}
+          onTitleChange={onNotepadTitleChange}
+        />
+      ) : (
+        <TerminalPanel
+          panel={panel}
+          isSelected={isSelected}
+          onClose={onClose}
+          onToggleSize={onToggleSize}
+          onUpdateSpans={onUpdateSpans}
+          onManualResize={onManualResize}
+          onBrowserResize={handleResize}
+          onResize={handleResize}
+          onSelectPanel={onSelectPanel}
+          onContextMenu={handleContextMenu}
+          onBrowserNavigate={onBrowserNavigate}
+          onBrowserContextMenu={onBrowserContextMenu}
+        />
+      )}
+    </div>
+  );
+}, canvasPanelNodePropsEqual);
+
+CanvasPanelNode.displayName = 'CanvasPanelNode';
+
 const getTextLineCount = (text: string) => Math.max(1, text.split('\n').length);
 
 const getTextDisplayHeight = (item: RuntimeCanvasItem) => {
@@ -176,6 +341,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const [agentConfigBusy, setAgentConfigBusy] = useState(false);
   const [agentConfigError, setAgentConfigError] = useState<string | null>(null);
   const [isDraggingNode, setIsDraggingNode] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
+  const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [draggingNodeIds, setDraggingNodeIds] = useState<string[]>([]);
   const [activeFlowNodeIds, setActiveFlowNodeIds] = useState<string[]>([]);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -221,11 +388,23 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.();
+      if (cameraRafRef.current != null) window.cancelAnimationFrame(cameraRafRef.current);
+      if (dragPreviewRafRef.current != null) window.cancelAnimationFrame(dragPreviewRafRef.current);
+      if (cameraCommitTimerRef.current != null) window.clearTimeout(cameraCommitTimerRef.current);
     };
   }, []);
 
   const panelsRef = useRef<AgentPanel[]>(session.panels);
   const canvasViewportRef = useRef<HTMLDivElement>(null);
+  const canvasSurfaceRef = useRef<HTMLDivElement>(null);
+  const panRef = useRef({ x: 24, y: 18 });
+  const zoomRef = useRef(1);
+  const cameraRafRef = useRef<number | null>(null);
+  const cameraCommitTimerRef = useRef<number | null>(null);
+  const zoomPercentButtonRef = useRef<HTMLButtonElement>(null);
+  const statusZoomLabelRef = useRef<HTMLSpanElement>(null);
+  const dragPreviewRef = useRef<DragPreview | null>(null);
+  const dragPreviewRafRef = useRef<number | null>(null);
   const textResizeCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     const viewport = canvasViewportRef.current;
@@ -243,6 +422,99 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   } | null>(null);
   const panDragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
   const connectionDragRef = useRef<{ startClientX: number; startClientY: number; moved: boolean } | null>(null);
+
+  const applyCameraTransform = useCallback(() => {
+    const surface = canvasSurfaceRef.current;
+    if (surface) {
+      surface.style.transform = `translate(${panRef.current.x}px, ${panRef.current.y}px) scale(${zoomRef.current})`;
+    }
+    const label = `${Math.round(zoomRef.current * 100)}%`;
+    if (zoomPercentButtonRef.current) zoomPercentButtonRef.current.textContent = label;
+    if (statusZoomLabelRef.current) statusZoomLabelRef.current.textContent = `ZOOM ${label}`;
+  }, []);
+
+  const scheduleCameraFrame = useCallback(() => {
+    if (cameraRafRef.current != null) return;
+    cameraRafRef.current = window.requestAnimationFrame(() => {
+      cameraRafRef.current = null;
+      applyCameraTransform();
+    });
+  }, [applyCameraTransform]);
+
+  const commitCameraState = useCallback(() => {
+    setPan({ x: panRef.current.x, y: panRef.current.y });
+    setZoom(zoomRef.current);
+  }, []);
+
+  const scheduleCameraCommit = useCallback(() => {
+    if (cameraCommitTimerRef.current != null) {
+      window.clearTimeout(cameraCommitTimerRef.current);
+    }
+    cameraCommitTimerRef.current = window.setTimeout(() => {
+      cameraCommitTimerRef.current = null;
+      commitCameraState();
+    }, 80);
+  }, [commitCameraState]);
+
+  const setCameraImmediate = useCallback((nextPan: { x: number; y: number }, nextZoom: number) => {
+    panRef.current = nextPan;
+    zoomRef.current = nextZoom;
+    applyCameraTransform();
+    setPan(nextPan);
+    setZoom(nextZoom);
+  }, [applyCameraTransform]);
+
+  const publishDragPreview = (preview: DragPreview) => {
+    dragPreviewRef.current = preview;
+    if (dragPreviewRafRef.current != null) return;
+    dragPreviewRafRef.current = window.requestAnimationFrame(() => {
+      dragPreviewRafRef.current = null;
+      setDragPreview(dragPreviewRef.current);
+    });
+  };
+
+  const commitDragPreview = () => {
+    if (dragPreviewRafRef.current != null) {
+      window.cancelAnimationFrame(dragPreviewRafRef.current);
+      dragPreviewRafRef.current = null;
+    }
+    const preview = dragPreviewRef.current;
+    dragPreviewRef.current = null;
+    setDragPreview(null);
+    if (!preview) return;
+
+    const panelIds = Object.keys(preview.panels);
+    const itemIds = Object.keys(preview.items);
+    if (!panelIds.length && !itemIds.length) return;
+
+    patchSession((current) => ({
+      ...current,
+      layoutMode: panelIds.length ? 'manual' : current.layoutMode,
+      layout: panelIds.length
+        ? [
+            ...current.layout.filter((item) => !preview.panels[item.i]),
+            ...panelIds.map((id) => {
+              const panel = current.panels.find((entry) => entry.id === id);
+              const existing = current.layout.find((item) => item.i === id);
+              const position = preview.panels[id];
+              return {
+                i: id,
+                x: position.x,
+                y: position.y,
+                w: existing?.w || panel?.colSpan || 3,
+                h: existing?.h || panel?.rowSpan || 1,
+                minW: 1,
+                minH: 1
+              };
+            })
+          ]
+        : current.layout,
+      canvasItems: (current.canvasItems || []).map((item) => {
+        const position = preview.items[item.id];
+        return position ? { ...item, x: position.x, y: position.y } : item;
+      })
+    }));
+  };
 
   useEffect(() => {
     panelsRef.current = session.panels;
@@ -459,8 +731,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const fallbackX = NODE_START_X + (index % 3) * 690;
     const fallbackY = NODE_START_Y + Math.floor(index / 3) * 430;
 
-    const saneX = item && isSaneCoord(item.x, item.y) ? item.x : fallbackX;
-    const saneY = item && isSaneCoord(item.x, item.y) ? item.y : fallbackY;
+    const preview = dragPreview?.panels[panel.id];
+    const saneX = preview ? preview.x : (item && isSaneCoord(item.x, item.y) ? item.x : fallbackX);
+    const saneY = preview ? preview.y : (item && isSaneCoord(item.x, item.y) ? item.y : fallbackY);
 
     return {
       x: saneX,
@@ -498,8 +771,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const canvasItemFrames = canvasItems.map((item, index) => {
     const fallbackX = NODE_START_X + (index % 3) * 320;
     const fallbackY = NODE_START_Y + 500 + Math.floor(index / 3) * 260;
-    const saneX = isSaneCoord(item.x, item.y) ? item.x : fallbackX;
-    const saneY = isSaneCoord(item.x, item.y) ? item.y : fallbackY;
+    const preview = dragPreview?.items[item.id];
+    const saneX = preview ? preview.x : (isSaneCoord(item.x, item.y) ? item.x : fallbackX);
+    const saneY = preview ? preview.y : (isSaneCoord(item.x, item.y) ? item.y : fallbackY);
     return {
       item,
       frame: {
@@ -572,9 +846,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     }
 
     const rect = viewport.getBoundingClientRect();
-    const safeZoom = Number.isFinite(zoom) && zoom > 0.05 ? zoom : 1;
-    const safePanX = Number.isFinite(pan.x) ? pan.x : 0;
-    const safePanY = Number.isFinite(pan.y) ? pan.y : 0;
+    const safeZoom = Number.isFinite(zoomRef.current) && zoomRef.current > 0.05 ? zoomRef.current : 1;
+    const safePanX = Number.isFinite(panRef.current.x) ? panRef.current.x : 0;
+    const safePanY = Number.isFinite(panRef.current.y) ? panRef.current.y : 0;
     return {
       x: clampCanvasCoord((rect.width / 2 - safePanX) / safeZoom),
       y: clampCanvasCoord((rect.height / 2 - safePanY) / safeZoom)
@@ -1105,9 +1379,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const rect = canvasViewportRef.current?.getBoundingClientRect();
     if (!rect) return { x: NODE_START_X, y: NODE_START_Y };
 
-    const safeZoom = Number.isFinite(zoom) && zoom > 0.05 ? zoom : 1;
-    const safePanX = Number.isFinite(pan.x) ? pan.x : 0;
-    const safePanY = Number.isFinite(pan.y) ? pan.y : 0;
+    const safeZoom = Number.isFinite(zoomRef.current) && zoomRef.current > 0.05 ? zoomRef.current : 1;
+    const safePanX = Number.isFinite(panRef.current.x) ? panRef.current.x : 0;
+    const safePanY = Number.isFinite(panRef.current.y) ? panRef.current.y : 0;
     return {
       x: clampCanvasCoord((clientX - rect.left - safePanX) / safeZoom),
       y: clampCanvasCoord((clientY - rect.top - safePanY) / safeZoom)
@@ -1294,7 +1568,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       .map((item) => ({ id: item.id, x: item.x, y: item.y }));
     const startX = e.clientX;
     const startY = e.clientY;
-    const currentZoom = Number.isFinite(zoom) && zoom > 0.05 ? zoom : 1;
+    const currentZoom = Number.isFinite(zoomRef.current) && zoomRef.current > 0.05 ? zoomRef.current : 1;
 
     setIsDraggingNode(true);
     setDraggingNodeIds([...dragPanelIds, ...dragItemIds]);
@@ -1302,30 +1576,20 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const deltaX = (moveEvent.clientX - startX) / currentZoom;
       const deltaY = (moveEvent.clientY - startY) / currentZoom;
-      const draggedLayoutItems = startPanelFrames.map(({ panel: framePanel, frame }) => ({
-        i: framePanel.id,
-        x: clampCanvasCoord(frame.x + deltaX),
-        y: clampCanvasCoord(frame.y + deltaY),
-        w: framePanel.colSpan || frame.spanW,
-        h: framePanel.rowSpan || frame.spanH,
-        minW: 1,
-        minH: 1
-      }));
-
-      patchSession((current) => ({
-        ...current,
-        layoutMode: 'manual',
-        layout: [
-          ...current.layout.filter((item) => !dragPanelIds.includes(item.i)),
-          ...draggedLayoutItems
-        ],
-        canvasItems: (current.canvasItems || []).map((item) => {
-          const startItem = startItemFrames.find((start) => start.id === item.id);
-          return startItem
-            ? { ...item, x: clampCanvasCoord(startItem.x + deltaX), y: clampCanvasCoord(startItem.y + deltaY) }
-            : item;
-        })
-      }));
+      const preview: DragPreview = { panels: {}, items: {} };
+      startPanelFrames.forEach(({ panel: framePanel, frame }) => {
+        preview.panels[framePanel.id] = {
+          x: clampCanvasCoord(frame.x + deltaX),
+          y: clampCanvasCoord(frame.y + deltaY)
+        };
+      });
+      startItemFrames.forEach((startItem) => {
+        preview.items[startItem.id] = {
+          x: clampCanvasCoord(startItem.x + deltaX),
+          y: clampCanvasCoord(startItem.y + deltaY)
+        };
+      });
+      publishDragPreview(preview);
     };
 
     const cleanup = () => {
@@ -1333,6 +1597,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       document.removeEventListener('pointerup', handlePointerUp);
       document.removeEventListener('pointercancel', cleanup);
       window.removeEventListener('blur', cleanup);
+      commitDragPreview();
       setIsDraggingNode(false);
       setDraggingNodeIds([]);
       dragCleanupRef.current = null;
@@ -1368,10 +1633,10 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
     const startX = e.clientX;
     const startY = e.clientY;
-    const currentZoom = Number.isFinite(zoom) && zoom > 0.05 ? zoom : 1;
-    const startItemFrames = canvasItems
-      .filter((canvasItem) => dragItemIds.includes(canvasItem.id))
-      .map((canvasItem) => ({ id: canvasItem.id, x: canvasItem.x, y: canvasItem.y }));
+    const currentZoom = Number.isFinite(zoomRef.current) && zoomRef.current > 0.05 ? zoomRef.current : 1;
+    const startItemFrames = canvasItemFrames
+      .filter(({ item: canvasItem }) => dragItemIds.includes(canvasItem.id))
+      .map(({ item: canvasItem, frame }) => ({ id: canvasItem.id, x: frame.x, y: frame.y }));
     const startPanelFrames = panelFrames
       .filter(({ panel: framePanel }) => dragPanelIds.includes(framePanel.id))
       .map(({ panel: framePanel, frame }) => ({ panel: framePanel, frame }));
@@ -1382,32 +1647,20 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const handlePointerMove = (moveEvent: PointerEvent) => {
       const deltaX = (moveEvent.clientX - startX) / currentZoom;
       const deltaY = (moveEvent.clientY - startY) / currentZoom;
-      const draggedLayoutItems = startPanelFrames.map(({ panel: framePanel, frame }) => ({
-        i: framePanel.id,
-        x: clampCanvasCoord(frame.x + deltaX),
-        y: clampCanvasCoord(frame.y + deltaY),
-        w: framePanel.colSpan || frame.spanW,
-        h: framePanel.rowSpan || frame.spanH,
-        minW: 1,
-        minH: 1
-      }));
-
-      patchSession((current) => ({
-        ...current,
-        layoutMode: dragPanelIds.length ? 'manual' : current.layoutMode,
-        layout: dragPanelIds.length
-          ? [
-              ...current.layout.filter((layoutItem) => !dragPanelIds.includes(layoutItem.i)),
-              ...draggedLayoutItems
-            ]
-          : current.layout,
-        canvasItems: (current.canvasItems || []).map((canvasItem) => {
-          const startItem = startItemFrames.find((start) => start.id === canvasItem.id);
-          return startItem
-            ? { ...canvasItem, x: clampCanvasCoord(startItem.x + deltaX), y: clampCanvasCoord(startItem.y + deltaY) }
-            : canvasItem;
-        })
-      }));
+      const preview: DragPreview = { panels: {}, items: {} };
+      startPanelFrames.forEach(({ panel: framePanel, frame }) => {
+        preview.panels[framePanel.id] = {
+          x: clampCanvasCoord(frame.x + deltaX),
+          y: clampCanvasCoord(frame.y + deltaY)
+        };
+      });
+      startItemFrames.forEach((startItem) => {
+        preview.items[startItem.id] = {
+          x: clampCanvasCoord(startItem.x + deltaX),
+          y: clampCanvasCoord(startItem.y + deltaY)
+        };
+      });
+      publishDragPreview(preview);
     };
 
     const cleanup = () => {
@@ -1415,6 +1668,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       document.removeEventListener('pointerup', handlePointerUp);
       document.removeEventListener('pointercancel', cleanup);
       window.removeEventListener('blur', cleanup);
+      commitDragPreview();
       setIsDraggingNode(false);
       setDraggingNodeIds([]);
       dragCleanupRef.current = null;
@@ -1451,8 +1705,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       if (moveEvent.pointerId !== pointerId) return;
-      const dx = (moveEvent.clientX - startX) / zoom;
-      const dy = (moveEvent.clientY - startY) / zoom;
+      const currentZoom = Number.isFinite(zoomRef.current) && zoomRef.current > 0.05 ? zoomRef.current : 1;
+      const dx = (moveEvent.clientX - startX) / currentZoom;
+      const dy = (moveEvent.clientY - startY) / currentZoom;
       const scale = clamp(
         1 + (horizontal * startW * dx + vertical * startH * dy) /
           (horizontal * horizontal * startW * startW + vertical * vertical * startH * startH),
@@ -1496,7 +1751,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     }
 
     const target = e.target as HTMLElement | null;
-    if (target?.closest('.runtime-canvas-node, .runtime-canvas-item, .runtime-text-toolbar, button, input, textarea, select, webview')) return;
+    if (target?.closest('.runtime-canvas-node, .runtime-canvas-item, .runtime-text-toolbar, button, input, textarea, select, webview, iframe')) return;
 
     patchSession((current) => ({ ...current, selectedPanelId: null }));
     setSelectedPanelIds([]);
@@ -1505,9 +1760,15 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     panDragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
-      panX: pan.x,
-      panY: pan.y
+      panX: panRef.current.x,
+      panY: panRef.current.y
     };
+    setIsPanning(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Pointer capture is optional; pan still works without it.
+    }
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1534,11 +1795,13 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     }
 
     if (panDragRef.current) {
+      e.preventDefault();
       const drag = panDragRef.current;
-      setPan({
+      panRef.current = {
         x: drag.panX + e.clientX - drag.startX,
         y: drag.panY + e.clientY - drag.startY
-      });
+      };
+      scheduleCameraFrame();
     }
   };
 
@@ -1616,7 +1879,12 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   };
 
   const stopPan = () => {
-    panDragRef.current = null;
+    if (panDragRef.current) {
+      panDragRef.current = null;
+      applyCameraTransform();
+      commitCameraState();
+      setIsPanning(false);
+    }
     setSelectionRect(null);
   };
 
@@ -1635,9 +1903,6 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     });
   }, [patchSession]);
 
-  const zoomViewRef = useRef({ zoom, pan });
-  zoomViewRef.current = { zoom, pan };
-
   // Ctrl + wheel zooms around the cursor: the canvas point under the mouse
   // stays fixed, so the pan is adjusted together with the scale. The listener
   // is native and non-passive because React registers wheel handlers as
@@ -1650,7 +1915,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       if (!event.ctrlKey && !event.metaKey) return;
       event.preventDefault();
 
-      const { zoom: currentZoom, pan: currentPan } = zoomViewRef.current;
+      const currentZoom = zoomRef.current;
+      const currentPan = panRef.current;
       const nextZoom = clamp(currentZoom * Math.exp(-event.deltaY * 0.001), 0.35, 1.75);
       if (nextZoom === currentZoom) return;
 
@@ -1658,19 +1924,18 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       const pointerX = event.clientX - rect.left;
       const pointerY = event.clientY - rect.top;
       const ratio = nextZoom / currentZoom;
-      const nextPan = {
+      panRef.current = {
         x: pointerX - (pointerX - currentPan.x) * ratio,
         y: pointerY - (pointerY - currentPan.y) * ratio
       };
-
-      zoomViewRef.current = { zoom: nextZoom, pan: nextPan };
-      setZoom(nextZoom);
-      setPan(nextPan);
+      zoomRef.current = nextZoom;
+      scheduleCameraFrame();
+      scheduleCameraCommit();
     };
 
     viewport.addEventListener('wheel', handleWheel, { passive: false });
     return () => viewport.removeEventListener('wheel', handleWheel);
-  }, []);
+  }, [scheduleCameraCommit, scheduleCameraFrame]);
 
   const fitAllNodesToView = useCallback(() => {
     const viewport = canvasViewportRef.current;
@@ -1682,8 +1947,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     ];
 
     if (allFrames.length === 0) {
-      setPan({ x: 24, y: 18 });
-      setZoom(1);
+      setCameraImmediate({ x: 24, y: 18 }, 1);
       return;
     }
 
@@ -1706,9 +1970,11 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const targetPanX = (vpWidth - contentWidth * targetZoom) / 2 - minX * targetZoom;
     const targetPanY = (vpHeight - contentHeight * targetZoom) / 2 - minY * targetZoom;
 
-    setZoom(targetZoom);
-    setPan({ x: Math.round(targetPanX), y: Math.round(targetPanY) });
-  }, [panelFrames, canvasItemFrames]);
+    setCameraImmediate(
+      { x: Math.round(targetPanX), y: Math.round(targetPanY) },
+      targetZoom
+    );
+  }, [panelFrames, canvasItemFrames, setCameraImmediate]);
 
   const reorganizeNodesToGrid = useCallback(() => {
     patchSession((current) => {
@@ -1736,9 +2002,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
         layout: newLayout
       };
     });
-    setPan({ x: 24, y: 18 });
-    setZoom(1);
-  }, [patchSession]);
+    setCameraImmediate({ x: 24, y: 18 }, 1);
+  }, [patchSession, setCameraImmediate]);
 
   const bringNodeToView = useCallback((nodeId: string, kind: 'panel' | 'item' = 'panel') => {
     const frame = kind === 'panel'
@@ -1748,12 +2013,11 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const viewport = canvasViewportRef.current;
     const vpWidth = viewport?.clientWidth || 1200;
     const vpHeight = viewport?.clientHeight || 800;
-    setZoom(1);
-    setPan({
+    setCameraImmediate({
       x: Math.round(vpWidth / 2 - (frame.x + frame.w / 2)),
       y: Math.round(vpHeight / 2 - (frame.y + frame.h / 2))
-    });
-  }, [panelFrames, canvasItemFrames]);
+    }, 1);
+  }, [panelFrames, canvasItemFrames, setCameraImmediate]);
 
   const hasAutoCenteredRef = useRef(false);
   useEffect(() => {
@@ -1797,8 +2061,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       fitAllNodesToView();
     },
     'workspace:resetZoom': () => {
-      setZoom(1);
-      setPan({ x: 24, y: 18 });
+      setCameraImmediate({ x: 24, y: 18 }, 1);
     },
     'workspace:reorganizeGrid': () => {
       reorganizeNodesToGrid();
@@ -1997,6 +2260,66 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     );
   };
 
+  const panelHandlersRef = useRef({
+    startPanelDrag,
+    handleContextMenu,
+    startConnectionDrag,
+    removePanel,
+    handleToggleSize,
+    updatePanelSize,
+    handleManualResize,
+    handleSelectPanel,
+    resizeBrowserPanel,
+    panelFrameById
+  });
+  panelHandlersRef.current = {
+    startPanelDrag,
+    handleContextMenu,
+    startConnectionDrag,
+    removePanel,
+    handleToggleSize,
+    updatePanelSize,
+    handleManualResize,
+    handleSelectPanel,
+    resizeBrowserPanel,
+    panelFrameById
+  };
+
+  const stablePanelPointerDown = useCallback((event: React.PointerEvent, panel: AgentPanel) => {
+    panelHandlersRef.current.startPanelDrag(event, panel);
+  }, []);
+  const stablePanelContextMenu = useCallback((event: React.MouseEvent, panelId: string) => {
+    panelHandlersRef.current.handleContextMenu(event, panelId, 'panel');
+  }, []);
+  const stableStartConnection = useCallback((
+    event: React.PointerEvent,
+    panelId: string,
+    frame: PanelFrame,
+    side: RuntimeConnectionSide
+  ) => {
+    panelHandlersRef.current.startConnectionDrag(event, panelId, frame, side, 0.5);
+  }, []);
+  const stableClosePanel = useCallback((panelId: string) => {
+    panelHandlersRef.current.removePanel(panelId);
+  }, []);
+  const stableToggleSize = useCallback((panelId: string) => {
+    panelHandlersRef.current.handleToggleSize(panelId);
+  }, []);
+  const stableUpdateSpans = useCallback((panelId: string, colSpan: number, rowSpan: number) => {
+    panelHandlersRef.current.updatePanelSize(panelId, colSpan, rowSpan);
+  }, []);
+  const stableManualResize = useCallback((panelId: string, colSpan: number, rowSpan: number) => {
+    panelHandlersRef.current.handleManualResize(panelId, colSpan, rowSpan);
+  }, []);
+  const stableSelectPanel = useCallback((panelId: string) => {
+    panelHandlersRef.current.handleSelectPanel(panelId);
+  }, []);
+  const stablePanelResize = useCallback((panelId: string, width: number, height: number, deltaX: number, deltaY: number) => {
+    const frame = panelHandlersRef.current.panelFrameById.get(panelId);
+    if (!frame) return;
+    panelHandlersRef.current.resizeBrowserPanel(panelId, width, height, frame.x + deltaX, frame.y + deltaY);
+  }, []);
+
   return (
     <div className="flex flex-col h-full overflow-hidden relative bg-[var(--theme-bg)]">
       <Titlebar />
@@ -2071,9 +2394,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
           >
             <span>⊞</span> Grid
           </button>
-          <button className="h-[24px] w-[26px] border border-line-2 text-fg-mid hover:text-fg hover:border-line bg-panel/30" onClick={() => setZoom((value) => clamp(value - 0.08, 0.35, 1.75))}>-</button>
-          <button className="h-[24px] min-w-[52px] border border-line-2 text-accent bg-accent/5 font-mono text-[11px]" onClick={() => { setZoom(1); setPan({ x: 24, y: 18 }); }} title="Resetar zoom para 100% e posição">{Math.round(zoom * 100)}%</button>
-          <button className="h-[24px] w-[26px] border border-line-2 text-fg-mid hover:text-fg hover:border-line bg-panel/30" onClick={() => setZoom((value) => clamp(value + 0.08, 0.35, 1.75))}>+</button>
+          <button className="h-[24px] w-[26px] border border-line-2 text-fg-mid hover:text-fg hover:border-line bg-panel/30" onClick={() => setCameraImmediate(panRef.current, clamp(zoomRef.current - 0.08, 0.35, 1.75))}>-</button>
+          <button ref={zoomPercentButtonRef} className="h-[24px] min-w-[52px] border border-line-2 text-accent bg-accent/5 font-mono text-[11px]" onClick={() => setCameraImmediate({ x: 24, y: 18 }, 1)} title="Resetar zoom para 100% e posição">{Math.round(zoom * 100)}%</button>
+          <button className="h-[24px] w-[26px] border border-line-2 text-fg-mid hover:text-fg hover:border-line bg-panel/30" onClick={() => setCameraImmediate(panRef.current, clamp(zoomRef.current + 0.08, 0.35, 1.75))}>+</button>
         </div>
       </div>
 
@@ -2083,19 +2406,20 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
       <div
         ref={canvasViewportRef}
-        className="flex-1 min-h-0 relative overflow-hidden cursor-grab active:cursor-grabbing runtime-canvas-viewport"
+        className={`flex-1 min-h-0 relative overflow-hidden cursor-grab active:cursor-grabbing runtime-canvas-viewport ${isPanning ? 'is-panning' : ''}`}
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={stopPan}
-        onPointerLeave={stopPan}
+        onPointerCancel={stopPan}
         onContextMenu={handleCanvasContextMenu}
       >
         <div
-          className={`absolute left-0 top-0 runtime-canvas-surface ${isDraggingNode ? 'is-interacting' : ''} ${connectionDraft ? 'is-connecting' : ''}`}
+          ref={canvasSurfaceRef}
+          className={`absolute left-0 top-0 runtime-canvas-surface ${isDraggingNode || isPanning ? 'is-interacting' : ''} ${connectionDraft ? 'is-connecting' : ''}`}
           style={{
             width: CANVAS_WIDTH,
             height: CANVAS_HEIGHT,
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transform: `translate(${panRef.current.x}px, ${panRef.current.y}px) scale(${zoomRef.current})`,
             transformOrigin: '0 0'
           }}
         >
@@ -2236,7 +2560,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
             />
           )}
 
-          {canvasItems.map((item) => {
+          {canvasItemFrames.map(({ item, frame }) => {
             const itemHeight = item.type === 'text' ? getTextDisplayHeight(item) : item.h;
             const isSelectedItem = selectedCanvasItemIds.includes(item.id);
 
@@ -2250,7 +2574,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                       ? 'border bg-accent/8 border-accent/35'
                       : 'runtime-text-node'
                 } ${isSelectedItem ? 'is-selected' : ''}`}
-                style={{ left: item.x, top: item.y, width: item.w, height: itemHeight, zIndex: item.zIndex || 1 }}
+                style={{ left: frame.x, top: frame.y, width: item.w, height: itemHeight, zIndex: item.zIndex || 1 }}
                 onPointerDown={(e) => startCanvasItemDrag(e, item)}
                 tabIndex={item.type === 'text' ? 0 : undefined}
                 aria-label={item.type === 'text' ? `Text: ${item.text}` : undefined}
@@ -2264,12 +2588,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                   if (event.key === 'Escape') { setEditingTextItemId(null); setSelectedCanvasItemIds([]); }
                 }}
                 onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  if (item.type === 'text') {
+                  if (item.type === 'text' && !(selectedNodeCount > 1 && selectedCanvasItemIds.includes(item.id))) {
                     selectSingleCanvasItem(item.id);
-                    setContextMenu(null);
-                    return;
                   }
                   handleContextMenu(e, item.id, 'item');
                 }}
@@ -2355,75 +2675,31 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
           })}
 
           {panelFrames.map(({ panel, frame }) => (
-            <div
+            <CanvasPanelNode
               key={panel.id}
-              className={`runtime-canvas-node absolute ${selectedPanelIds.includes(panel.id) ? 'is-multi-selected' : ''}`}
-              data-panel-id={panel.id}
-              style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h, zIndex: getNodeLayer(panel.id) }}
-              onPointerDownCapture={(e) => startPanelDrag(e, panel)}
-              onContextMenu={(e) => handleContextMenu(e, panel.id, 'panel')}
-            >
-              {(['top', 'right', 'bottom', 'left'] as const).map((side) => {
-                const isDraftSource = connectionDraft?.fromId === panel.id && connectionDraft?.fromSide === side;
-                const positionClass =
-                  side === 'top'
-                    ? 'top-0 left-1/2 -translate-x-1/2 -translate-y-1/2'
-                    : side === 'bottom'
-                      ? 'bottom-0 left-1/2 -translate-x-1/2 translate-y-1/2'
-                      : side === 'left'
-                        ? 'left-0 top-1/2 -translate-x-1/2 -translate-y-1/2'
-                        : 'right-0 top-1/2 translate-x-1/2 -translate-y-1/2';
-
-                return (
-                  <button
-                    key={side}
-                    type="button"
-                    title={`Drag to connect from ${panel.name} (${side})`}
-                    data-panel-id={panel.id}
-                    data-side={side}
-                    className={`runtime-connect-handle absolute ${positionClass} z-[230] h-[20px] w-[20px] border bg-panel text-[12px] leading-none flex items-center justify-center cursor-crosshair transition-transform ${
-                      isDraftSource
-                        ? 'border-accent text-accent bg-accent/20 scale-110'
-                        : 'border-line-2 text-fg-mid hover:border-accent hover:text-accent hover:scale-110'
-                    }`}
-                    onPointerDown={(event) => {
-                      startConnectionDrag(event, panel.id, frame, side, 0.5);
-                    }}
-                  />
-                );
-              })}
-              {panel.type === 'notepad' ? (
-                <NotepadPanel
-                  panel={panel}
-                  isSelected={session.selectedPanelId === panel.id || selectedPanelIds.includes(panel.id)}
-                  onClose={removePanel}
-                  onToggleSize={handleToggleSize}
-                  onResize={(id, width, height, deltaX, deltaY) => resizeBrowserPanel(id, width, height, frame.x + deltaX, frame.y + deltaY)}
-                  onSelectPanel={handleSelectPanel}
-                  onContextMenu={(e) => handleContextMenu(e, panel.id)}
-                  onContentChange={handleNotepadContentChange}
-                  onTitleChange={handleNotepadTitleChange}
-                />
-              ) : (
-                <TerminalPanel
-                  panel={panel}
-                  isSelected={session.selectedPanelId === panel.id || selectedPanelIds.includes(panel.id)}
-                  onClose={removePanel}
-                  onToggleSize={handleToggleSize}
-                  onUpdateSpans={updatePanelSize}
-                  onManualResize={handleManualResize}
-                  onBrowserResize={(id, width, height, deltaX, deltaY) => resizeBrowserPanel(id, width, height, frame.x + deltaX, frame.y + deltaY)}
-                  onResize={(id, width, height, deltaX, deltaY) => resizeBrowserPanel(id, width, height, frame.x + deltaX, frame.y + deltaY)}
-                  onSelectPanel={handleSelectPanel}
-                  onContextMenu={(e) => handleContextMenu(e, panel.id)}
-                  onBrowserNavigate={handleBrowserNavigate}
-                  onBrowserContextMenu={handleBrowserContextMenu}
-                />
-              )}
-            </div>
+              panel={panel}
+              frame={frame}
+              zIndex={getNodeLayer(panel.id)}
+              isSelected={session.selectedPanelId === panel.id || selectedPanelIds.includes(panel.id)}
+              isMultiSelected={selectedPanelIds.includes(panel.id)}
+              draftSide={connectionDraft?.fromId === panel.id ? (connectionDraft.fromSide || null) : null}
+              onPanelPointerDown={stablePanelPointerDown}
+              onPanelContextMenu={stablePanelContextMenu}
+              onStartConnection={stableStartConnection}
+              onClose={stableClosePanel}
+              onToggleSize={stableToggleSize}
+              onUpdateSpans={stableUpdateSpans}
+              onManualResize={stableManualResize}
+              onPanelResize={stablePanelResize}
+              onSelectPanel={stableSelectPanel}
+              onBrowserNavigate={handleBrowserNavigate}
+              onBrowserContextMenu={handleBrowserContextMenu}
+              onNotepadContentChange={handleNotepadContentChange}
+              onNotepadTitleChange={handleNotepadTitleChange}
+            />
           ))}
         </div>
-        {selectedTextItem && textToolbarPosition && !selectionRect && (
+        {selectedTextItem && textToolbarPosition && !selectionRect && !isPanning && (
           <TextToolbar
             item={selectedTextItem}
             {...textToolbarPosition}
@@ -2465,7 +2741,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
         <div className="flex-1" />
         <span className="text-fg-dim mr-6">DRAG CANVAS PAN</span>
-        <span className="text-accent">ZOOM {Math.round(zoom * 100)}%</span>
+        <span ref={statusZoomLabelRef} className="text-accent">ZOOM {Math.round(zoom * 100)}%</span>
       </div>
 
       {agentConfigPanel && (

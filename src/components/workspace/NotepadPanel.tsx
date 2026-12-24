@@ -17,7 +17,7 @@ interface NotepadPanelProps extends React.HTMLAttributes<HTMLDivElement> {
   onTitleChange?: (panelId: string, title: string) => void;
 }
 
-export const NotepadPanel = React.forwardRef<HTMLDivElement, NotepadPanelProps>(({
+export const NotepadPanel = React.memo(React.forwardRef<HTMLDivElement, NotepadPanelProps>(({
   panel,
   isSelected = false,
   onClose,
@@ -293,6 +293,6 @@ export const NotepadPanel = React.forwardRef<HTMLDivElement, NotepadPanelProps>(
       ))}
     </div>
   );
-});
+}));
 
 NotepadPanel.displayName = 'NotepadPanel';

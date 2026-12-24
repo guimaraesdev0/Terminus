@@ -14,9 +14,13 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+
+const SHELL_DATA_FLUSH_MS: u64 = 16;
+const SHELL_DATA_MAX_BATCH: usize = 16_384;
 
 const MAX_SHELL_BUFFER: usize = 65536;
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
@@ -59,6 +63,53 @@ static SHELL_AGENT_CONFIGS: LazyLock<Mutex<HashMap<String, ShellAgentConfig>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static ONBOARDING_SHELL: LazyLock<Mutex<Option<(String, Arc<Mutex<PtyHandle>>)>>> =
     LazyLock::new(|| Mutex::new(None));
+
+fn emit_shell_data_batched(app: AppHandle, id: String, rx: mpsc::Receiver<String>) {
+    let mut pending = String::new();
+    let mut last_flush = Instant::now();
+
+    let flush = |pending: &mut String| {
+        if pending.is_empty() {
+            return;
+        }
+        let text = std::mem::take(pending);
+        let _ = app.emit(
+            "shell-data",
+            json!({
+                "id": id,
+                "text": text
+            }),
+        );
+    };
+
+    loop {
+        match rx.recv_timeout(Duration::from_millis(SHELL_DATA_FLUSH_MS)) {
+            Ok(chunk) => {
+                pending.push_str(&chunk);
+                while pending.len() < SHELL_DATA_MAX_BATCH {
+                    match rx.try_recv() {
+                        Ok(more) => pending.push_str(&more),
+                        Err(_) => break,
+                    }
+                }
+                if pending.len() >= SHELL_DATA_MAX_BATCH
+                    || last_flush.elapsed() >= Duration::from_millis(SHELL_DATA_FLUSH_MS)
+                {
+                    flush(&mut pending);
+                    last_flush = Instant::now();
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                flush(&mut pending);
+                last_flush = Instant::now();
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                flush(&mut pending);
+                break;
+            }
+        }
+    }
+}
 
 pub fn is_shell_running(id: &str) -> bool {
     ACTIVE_SHELLS.lock().unwrap().contains_key(id)
@@ -274,6 +325,13 @@ pub fn create_shell_session(
     let state_clone = state.clone();
     let id_clone = id.to_string();
     std::thread::spawn(move || {
+        let (tx, rx) = mpsc::channel::<String>();
+        let emit_handle = {
+            let app_emit = app_clone.clone();
+            let id_emit = id_clone.clone();
+            std::thread::spawn(move || emit_shell_data_batched(app_emit, id_emit, rx))
+        };
+
         let mut buf = [0u8; 4096];
         loop {
             match reader.read(&mut buf) {
@@ -303,16 +361,14 @@ pub fn create_shell_session(
                             *entry = entry[valid_start..].to_string();
                         }
                     }
-                    let _ = app_clone.emit(
-                        "shell-data",
-                        json!({
-                            "id": id_clone,
-                            "text": text
-                        }),
-                    );
+                    if tx.send(text).is_err() {
+                        break;
+                    }
                 }
             }
         }
+        drop(tx);
+        let _ = emit_handle.join();
         let _ = child.wait();
         let should_cleanup = {
             let mut shells = ACTIVE_SHELLS.lock().unwrap();
