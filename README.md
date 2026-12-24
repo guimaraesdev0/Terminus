@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="./public/canary-icon.png" alt="Terminus Canary" width="96" height="96" />
+  <img src="./public/prod-icon.png" alt="Terminus" width="96" height="96" />
 
-  <h1>Terminus Canary</h1>
+  <h1>Terminus</h1>
 
   <p>
     <strong>Local-first, canvas-native desktop runtime for orchestrating AI coding agents, terminals, browser portals, and Android devices.</strong>
