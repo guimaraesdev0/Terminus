@@ -90,12 +90,12 @@ export const ProjectsScreen: React.FC<ProjectsScreenProps> = ({
                   onClick={() => onOpenProject(project)}
                   className="flex items-center text-[11px] tracking-[0.05em] py-2 border-b border-line-soft hover:bg-line-soft/30 transition-colors cursor-pointer group"
                 >
-                  <span className="w-[40px] text-fg-dim">{String(idx + 1).padStart(2, '0')}</span>
-                  <div className="flex-[2] flex flex-col">
-                    <div className="text-fg font-medium">{project.nm}</div>
-                    <div className="text-fg-dim text-[10px] mt-0.5">{project.ds}</div>
+                  <span className="w-[40px] shrink-0 text-fg-dim">{String(idx + 1).padStart(2, '0')}</span>
+                  <div className="flex-[2] min-w-0 pr-3 flex flex-col">
+                    <div className="text-fg font-medium truncate" title={project.nm}>{project.nm}</div>
+                    <div className="text-fg-dim text-[10px] mt-0.5 truncate" title={project.ds}>{project.ds}</div>
                   </div>
-                  <span className="flex-[2] text-fg-mid font-mono text-[10px]">{project.pt}</span>
+                  <span className="flex-[2] min-w-0 pr-3 text-fg-mid font-mono text-[10px] truncate" title={project.pt}>{project.pt}</span>
                   <span className="w-[100px] flex items-center text-[10px] tracking-[0.1em] uppercase">
                     <span className={`inline-block w-1.5 h-1.5 rounded-full mr-2 ${isRunning ? 'bg-accent shadow-[0_0_8px_var(--theme-accent)]' : 'bg-fg-dim'}`} />
                     <span className={isRunning ? 'text-fg' : 'text-fg-dim'}>{isRunning ? t('common.active').toUpperCase() : 'OFF'}</span>
