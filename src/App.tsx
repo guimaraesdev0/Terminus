@@ -10,6 +10,7 @@ import { AgentsScreen } from './screens/AgentsScreen';
 import { listAgentProfiles } from './utils/agentProfileService';
 import type { AgentProfile, AgentProfileSnapshot } from './domain/agentProfiles';
 import { MissionsScreen } from './screens/MissionsScreen';
+import { MemoryScreen } from './screens/MemoryScreen';
 import { UsageScreen } from './screens/UsageScreen';
 import type { ProjectTokenUsage } from './domain/usage';
 import { NewsModal } from './components/news/NewsModal';
@@ -47,7 +48,7 @@ import {
 } from './utils/projectService';
 import { useHotkeys } from './utils/hotkeyService';
 
-export type ScreenState = 'startup' | 'projects' | 'settings' | 'workspace' | 'missions' | 'runtime' | 'agents' | 'usage';
+export type ScreenState = 'startup' | 'projects' | 'settings' | 'workspace' | 'missions' | 'memory' | 'runtime' | 'agents' | 'usage';
 
 const createEmptyRuntimeSession = (): ProjectRuntimeSession => ({
   panels: [],
@@ -1238,6 +1239,16 @@ function App() {
           totalPanelsCount={totalPanelsCount}
           totalTokens={projectTokenUsage?.totalTokens ?? 0}
           onCloseProject={handleCloseProject}
+        />
+      )}
+      {currentScreen === 'memory' && activeProject && (
+        <MemoryScreen
+          project={activeProject}
+          onNavigate={handleNavigate as any}
+          totalPanelsCount={totalPanelsCount}
+          totalTokens={projectTokenUsage?.totalTokens ?? 0}
+          onCloseProject={handleCloseProject}
+          onOpenUsage={() => handleNavigate('usage')}
         />
       )}
       {currentScreen === 'usage' && activeProject && (

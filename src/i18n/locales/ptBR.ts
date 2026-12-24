@@ -33,6 +33,7 @@ export const ptBR: Translations = {
     projects: 'Projetos',
     workspace: 'Workspace',
     missions: 'Missões',
+    memory: 'Memória',
     usage: 'Consumo de Tokens',
     agents: 'Agentes',
     settings: 'Configurações',

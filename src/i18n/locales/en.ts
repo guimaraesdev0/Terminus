@@ -31,6 +31,7 @@ export const en = {
     projects: 'Projects',
     workspace: 'Workspace',
     missions: 'Missions',
+    memory: 'Memory',
     usage: 'Token Usage',
     agents: 'Agents',
     settings: 'Settings',

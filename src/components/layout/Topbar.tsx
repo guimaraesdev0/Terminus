@@ -8,7 +8,7 @@ import { API_CONFIG } from '../../domain/config';
 import { useI18n } from '../../i18n';
 
 export type RuntimeNodeType = 'terminal' | 'browser' | 'text' | 'notepad';
-export type AppTab = 'startup' | 'projects' | 'agents' | 'settings' | 'workspace' | 'missions' | 'runtime' | 'usage';
+export type AppTab = 'startup' | 'projects' | 'agents' | 'settings' | 'workspace' | 'missions' | 'memory' | 'runtime' | 'usage';
 
 interface TopbarProps {
   activeTab?: AppTab;
@@ -92,7 +92,7 @@ export const Topbar: React.FC<TopbarProps> = ({
   const showSubnav = Boolean(
     mode === 'workspace' &&
     activeProject &&
-    (activeTab === 'runtime' || activeTab === 'workspace' || activeTab === 'missions' || activeTab === 'agents' || activeTab === 'usage')
+    (activeTab === 'runtime' || activeTab === 'workspace' || activeTab === 'missions' || activeTab === 'memory' || activeTab === 'agents' || activeTab === 'usage')
   );
 
   return (
@@ -234,6 +234,7 @@ export const Topbar: React.FC<TopbarProps> = ({
           <nav className="flex gap-[22px]">
             {subnavItem('runtime', t('nav.workspace'))}
             {subnavItem('missions', t('nav.missions'))}
+            {subnavItem('memory', t('nav.memory'))}
             {subnavItem('agents', t('nav.agents'))}
             {subnavItem('usage', t('nav.usage'))}
           </nav>

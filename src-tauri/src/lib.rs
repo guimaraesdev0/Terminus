@@ -2,6 +2,7 @@ pub mod agents;
 pub mod android;
 pub mod browser;
 pub mod cli;
+pub mod memory;
 pub mod missions;
 pub mod runtime_bridge;
 pub mod settings;
@@ -713,6 +714,179 @@ async fn ipc_invoke(
             }
         }
         "speech:get-model-status" => Ok(json!({ "state": "idle" })),
+        // Project memory & knowledge graph
+        "memory-list" => {
+            let project_path = arg_str(&args, 0).unwrap_or_default();
+            let filter_type = arg_str(&args, 1);
+            let filter_tag = arg_str(&args, 2);
+            let items = memory::list_memories(
+                &project_path,
+                filter_type.as_deref(),
+                filter_tag.as_deref(),
+            )?;
+            Ok(serde_json::to_value(items).unwrap_or_else(|_| json!([])))
+        }
+        "memory-search" => {
+            let project_path = arg_str(&args, 0).unwrap_or_default();
+            let query = arg_str(&args, 1).unwrap_or_default();
+            let filter_type = arg_str(&args, 2);
+            let filter_tag = arg_str(&args, 3);
+            let limit = args
+                .get(4)
+                .and_then(|v| v.as_u64())
+                .unwrap_or(20) as usize;
+            let hits = memory::search_memories(
+                &project_path,
+                &query,
+                filter_type.as_deref(),
+                filter_tag.as_deref(),
+                limit,
+            )?;
+            Ok(serde_json::to_value(hits).unwrap_or_else(|_| json!([])))
+        }
+        "memory-read" => {
+            let project_path = arg_str(&args, 0).unwrap_or_default();
+            let slug = arg_str(&args, 1).unwrap_or_default();
+            let note = memory::read_memory(&project_path, &slug)?;
+            Ok(serde_json::to_value(note).unwrap_or(Value::Null))
+        }
+        "memory-write" => {
+            let project_path = arg_str(&args, 0).unwrap_or_default();
+            let payload = args.get(1).cloned().unwrap_or_else(|| json!({}));
+            let slug = payload
+                .get("slug")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let title = payload
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let memory_type = payload
+                .get("memoryType")
+                .or_else(|| payload.get("type"))
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string);
+            let tags = payload.get("tags").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(ToString::to_string))
+                    .collect()
+            });
+            let links = payload.get("links").and_then(|v| v.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(ToString::to_string))
+                    .collect()
+            });
+            let content = payload
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let author = payload
+                .get("author")
+                .and_then(|v| v.as_str())
+                .map(ToString::to_string)
+                .or_else(|| Some("human".to_string()));
+            let note = memory::write_memory(
+                &project_path,
+                memory::WriteMemoryInput {
+                    slug,
+                    title,
+                    memory_type,
+                    tags,
+                    links,
+                    content,
+                    author,
+                },
+            )?;
+            let _ = app.emit(
+                "memory-updated",
+                json!({ "projectPath": project_path, "slug": note.slug }),
+            );
+            Ok(serde_json::to_value(note).unwrap_or(Value::Null))
+        }
+        "memory-append" => {
+            let project_path = arg_str(&args, 0).unwrap_or_default();
+            let slug = arg_str(&args, 1).unwrap_or_default();
+            let content = arg_str(&args, 2).unwrap_or_default();
+            let note = memory::append_memory(&project_path, &slug, &content, Some("human"))?;
+            let _ = app.emit(
+                "memory-updated",
+                json!({ "projectPath": project_path, "slug": note.slug }),
+            );
+            Ok(serde_json::to_value(note).unwrap_or(Value::Null))
+        }
+        "memory-link" => {
+            let project_path = arg_str(&args, 0).unwrap_or_default();
+            let from_slug = arg_str(&args, 1).unwrap_or_default();
+            let to_slug = arg_str(&args, 2).unwrap_or_default();
+            let note = memory::link_memory(&project_path, &from_slug, &to_slug, Some("human"))?;
+            let _ = app.emit(
+                "memory-updated",
+                json!({ "projectPath": project_path, "slug": note.slug }),
+            );
+            Ok(serde_json::to_value(note).unwrap_or(Value::Null))
+        }
+        "memory-delete" => {
+            let project_path = arg_str(&args, 0).unwrap_or_default();
+            let slug = arg_str(&args, 1).unwrap_or_default();
+            let res = memory::delete_memory(&project_path, &slug)?;
+            let _ = app.emit(
+                "memory-updated",
+                json!({ "projectPath": project_path, "slug": slug }),
+            );
+            Ok(res)
+        }
+        "memory-graph" => {
+            let project_path = arg_str(&args, 0).unwrap_or_default();
+            let graph = memory::get_memory_graph(&project_path)?;
+            Ok(serde_json::to_value(graph).unwrap_or(Value::Null))
+        }
+        "memory-handoff" => {
+            let project_path = arg_str(&args, 0).unwrap_or_default();
+            let payload = args.get(1).cloned().unwrap_or_else(|| json!({}));
+            let summary = payload
+                .get("summary")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let next_steps = payload.get("nextSteps").and_then(|v| v.as_str());
+            let files: Vec<String> = payload
+                .get("files")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let links: Vec<String> = payload
+                .get("links")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let note = memory::create_handoff(
+                &project_path,
+                summary,
+                next_steps,
+                files,
+                links,
+                Some("human"),
+            )?;
+            let _ = app.emit(
+                "memory-updated",
+                json!({ "projectPath": project_path, "slug": note.slug }),
+            );
+            Ok(serde_json::to_value(note).unwrap_or(Value::Null))
+        }
+        "memory-open-folder" => {
+            let project_path = arg_str(&args, 0).unwrap_or_default();
+            memory::open_memory_folder(&project_path)
+        }
+
         "speech:load-model" => Ok(json!({ "success": true, "status": { "state": "ready" } })),
         "speech:transcribe" => Ok(json!({ "success": true, "text": "" })),
 

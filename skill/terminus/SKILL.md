@@ -226,6 +226,34 @@ terminus notepad disconnect <panelId> --target <id>  # unlink a terminal from th
 
 For full patterns and multi-agent coordination, read [notepad reference](references/notepad.md).
 
+## 4d. Project Memory (long-term knowledge graph)
+
+Project Memory is a persistent, Obsidian-compatible Markdown knowledge graph stored per project (outside the user's Git repo). Unlike temporary Notepads, Project Memory persists across sessions, days, and agent switches so you never lose architectural decisions, root causes of bugs, project conventions, or handoffs.
+
+```bash
+terminus memory search "auth flow" --limit 6                # ranked search (slug, title, snippet, links)
+terminus memory list --type handoff                         # recent handoffs or filter by type/tag
+terminus memory read <slug>                                 # full note + outlinks + backlinks
+terminus memory read <slug> --raw                           # raw Markdown body
+terminus memory write <slug> --title "Title" --type decision --tags "arch,db" --links "other-slug" --stdin < note.md
+terminus memory append <slug> "Additional finding"          # append without overwriting
+terminus memory link <fromSlug> --to <toSlug>               # connect two notes in the knowledge graph
+terminus memory graph                                       # full graph of nodes, edges, and stats
+terminus memory handoff --summary "What was done" --next "Next step" --files "a.ts,b.rs" --links "slug-a"
+terminus memory delete <slug>                               # orchestrator only
+```
+
+Memory types: `architecture`, `decision`, `bug`, `pattern`, `handoff`, `note`.
+
+Discipline for agents:
+- **Search before exploring:** Before grepping an unfamiliar area or repeating past investigations, run `terminus memory search "<topic>"` and `terminus memory list --type handoff`.
+- **Save tokens:** Never dump all memories; use `search` to pick the 1-3 relevant slugs, then `read` only those.
+- **Distill, do not dump logs:** Write concise, structured notes (decisions, root causes, contracts, gotchas) — never raw terminal scrollback.
+- **Connect the graph:** Reference related notes with `[[slug]]` wikilinks or `--links` so both humans and agents can traverse the project graph.
+- **Leave a handoff:** When finishing a complex task or switching agents, record `terminus memory handoff` with current state, touched files, and next steps.
+
+For detailed workflows and templates, read [memory reference](references/memory.md).
+
 ## 5. Missions (orchestrator)
 
 A mission is the persisted unit of work shown in the Terminus UI. Every write

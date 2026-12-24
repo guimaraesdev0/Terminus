@@ -77,6 +77,17 @@ Missions (orchestrator only)
   terminus mission task-update <missionId> <taskId> --rev N [--status S] [--evidence E]... [--assign NODE|none]
   terminus mission report <missionId> --rev N --outcome completed|failed|blocked --summary S [--evidence E]...
 
+Memory (project long-term knowledge graph)
+  terminus memory list [--type T] [--tag TAG]
+  terminus memory search <query...> [--type T] [--tag TAG] [--limit N]
+  terminus memory read <slug> [--raw]
+  terminus memory write <slug> [--title T] [--type architecture|decision|bug|pattern|handoff|note] [--tags a,b] [--links x,y] (<text...> | --stdin)
+  terminus memory append <slug> (<text...> | --stdin)
+  terminus memory link <fromSlug> --to <toSlug>
+  terminus memory delete <slug>
+  terminus memory graph
+  terminus memory handoff --summary S [--next N] [--files f1,f2] [--links a,b]
+
 Output is JSON unless noted. Errors go to stderr with exit code 1."#;
 
 struct ParsedArgs {
@@ -757,6 +768,128 @@ fn execute_cli(argv: &[String]) -> Result<(), String> {
                     }
                 }
                 _ => return Err(format!("Unknown android command: {}", sub)),
+            }
+        }
+        "memory" => {
+            let sub = parsed.positionals.get(1).map(String::as_str).unwrap_or("");
+            match sub {
+                "list" => print_json(&call_bridge(
+                    "memory-list",
+                    json!({
+                        "type": parsed.flag("type"),
+                        "tag": parsed.flag("tag")
+                    }),
+                )?),
+                "search" => {
+                    let query = if parsed.positionals.len() > 2 {
+                        parsed.positionals[2..].join(" ")
+                    } else {
+                        String::new()
+                    };
+                    print_json(&call_bridge(
+                        "memory-search",
+                        json!({
+                            "query": query,
+                            "type": parsed.flag("type"),
+                            "tag": parsed.flag("tag"),
+                            "limit": parsed.int_flag("limit")?.unwrap_or(8)
+                        }),
+                    )?);
+                }
+                "read" => {
+                    let slug = parsed.require_arg(2, "slug")?;
+                    let res = call_bridge("memory-read", json!({ "slug": slug }))?;
+                    if parsed.has_flag("raw") {
+                        println!(
+                            "{}",
+                            res.get("content").and_then(|v| v.as_str()).unwrap_or("")
+                        );
+                    } else {
+                        print_json(&res);
+                    }
+                }
+                "write" => {
+                    let slug = parsed.require_arg(2, "slug")?;
+                    let content = parsed.text_arg(3, "content")?;
+                    let tags = parsed
+                        .flag_list("tags")
+                        .into_iter()
+                        .chain(parsed.flag_list("tag"))
+                        .collect::<Vec<_>>();
+                    let links = parsed
+                        .flag_list("links")
+                        .into_iter()
+                        .chain(parsed.flag_list("link"))
+                        .collect::<Vec<_>>();
+                    print_json(&call_bridge(
+                        "memory-write",
+                        json!({
+                            "slug": slug,
+                            "title": parsed.flag("title"),
+                            "type": parsed.flag("type"),
+                            "tags": if tags.is_empty() { Value::Null } else { json!(tags) },
+                            "links": if links.is_empty() { Value::Null } else { json!(links) },
+                            "content": content
+                        }),
+                    )?);
+                }
+                "append" => {
+                    let slug = parsed.require_arg(2, "slug")?;
+                    let content = parsed.text_arg(3, "content")?;
+                    print_json(&call_bridge(
+                        "memory-append",
+                        json!({
+                            "slug": slug,
+                            "content": content
+                        }),
+                    )?);
+                }
+                "link" => {
+                    let from = parsed.require_arg(2, "fromSlug")?;
+                    let to = parsed
+                        .flag("to")
+                        .map(ToString::to_string)
+                        .or_else(|| parsed.positionals.get(3).cloned())
+                        .ok_or_else(|| "Missing --to <toSlug>".to_string())?;
+                    print_json(&call_bridge(
+                        "memory-link",
+                        json!({ "from": from, "to": to }),
+                    )?);
+                }
+                "delete" => {
+                    let slug = parsed.require_arg(2, "slug")?;
+                    print_json(&call_bridge("memory-delete", json!({ "slug": slug }))?);
+                }
+                "graph" => print_json(&call_bridge("memory-graph", json!({}))?),
+                "handoff" => {
+                    let summary = if parsed.has_flag("stdin") {
+                        parsed.text_arg(2, "summary")?
+                    } else {
+                        parsed
+                            .flag("summary")
+                            .map(ToString::to_string)
+                            .or_else(|| {
+                                if parsed.positionals.len() > 2 {
+                                    Some(parsed.positionals[2..].join(" "))
+                                } else {
+                                    None
+                                }
+                            })
+                            .ok_or_else(|| "Missing --summary <text> (or pass --stdin)".to_string())?
+                    };
+                    let files = parsed.flag_list("files");
+                    let links = parsed.flag_list("links");
+                    print_json(&call_bridge(
+                        "memory-handoff",
+                        json!({
+                            "summary": summary,
+                            "nextSteps": parsed.flag("next"),
+                            "files": files,
+                            "links": links
+                        }),
+                    )?);
+                }
+                _ => return Err(format!("Unknown memory command: {}", sub)),
             }
         }
         _ => return Err(format!("Unknown command: {}", cmd)),

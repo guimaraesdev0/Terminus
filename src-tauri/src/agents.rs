@@ -1,3 +1,4 @@
+use crate::memory;
 use crate::storage::{
     harness_bin_dir, harness_dir, harness_skill_path, normalize_project_key, read_json,
     resolve_project_storage_dir, user_data_dir, write_json_atomic,
@@ -12,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::UNIX_EPOCH;
 use uuid::Uuid;
+
+const BUNDLED_SKILL_MD: &str = include_str!("../../skill/terminus/SKILL.md");
+const BUNDLED_MEMORY_REF_MD: &str = include_str!("../../skill/terminus/references/memory.md");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -282,12 +286,51 @@ pub fn build_agent_launch(
         mission_prompt
     };
 
-    let skill_guide = fs::read_to_string(harness_skill_path()).unwrap_or_default();
+    let skill_guide = fs::read_to_string(harness_skill_path())
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| BUNDLED_SKILL_MD.to_string());
     let role_line = if role == "worker" {
         "You are a worker: perform assigned work and report results and evidence back to your caller. Mission commands are reserved for orchestrators."
     } else {
         "You are an orchestrator: coordinate connected workers, provide complete tasks, verify their output, and manage mission state and evidence."
     };
+
+    let existing_memories = memory::list_memories(project_path, None, None).unwrap_or_default();
+    let memory_index = if existing_memories.is_empty() {
+        "No memories saved yet. Use `terminus memory search` / `terminus memory list` to check for newly created notes, and `terminus memory write` to save decisions, conventions, or bugs.".to_string()
+    } else {
+        let lines: Vec<String> = existing_memories
+            .iter()
+            .take(20)
+            .map(|m| {
+                let tags = if m.tags.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", m.tags.join(", "))
+                };
+                format!("- [[{}]] ({}) {}{}", m.slug, m.memory_type, m.title, tags)
+            })
+            .collect();
+        let more = if existing_memories.len() > 20 {
+            format!(
+                "\n...and {} more. Run `terminus memory search \"<query>\"` or `terminus memory list` to inspect all.",
+                existing_memories.len() - 20
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "Current project memory index (titles only — call `terminus memory read <slug>` to read a note, or `terminus memory search \"<query>\"` for fresh/live results):\n{}{}",
+            lines.join("\n"),
+            more
+        )
+    };
+    let memory_section = format!(
+        "\n## Project Memory (REQUIRED CHECK)\nThis project has a persistent long-term memory graph accessible via `terminus memory`.\nWhenever the user asks about their preferences, writing style, conventions, rules, architecture, past decisions, bugs, or previous work — OR before saying you do not know — ALWAYS run `terminus memory search \"<keywords>\"` or `terminus memory list` first, then read matching notes with `terminus memory read <slug>`.\n{}\n",
+        memory_index
+    );
+
     let profile_section = match &profile {
         Some(p) => format!(
             "\n## Agent profile: {}\n{}\n\n{}",
@@ -309,6 +352,7 @@ pub fn build_agent_launch(
         "Run terminus whoami and terminus graph before controlling other nodes. The environment already identifies your node and project.".to_string(),
         "Only control targets connected to your node. The saved agent profile does not grant additional permissions.".to_string(),
         role_line.to_string(),
+        memory_section,
         profile_section,
         format!("\n## Terminus CLI guide\n{}", skill_guide),
         active_mission_section,
@@ -319,7 +363,7 @@ pub fn build_agent_launch(
     let instruction_path_str = instruction_path.to_string_lossy().to_string();
 
     let short_hint = format!(
-        "You are a Terminus {} node. Read {} before acting. Use the terminus CLI from your shell. {}",
+        "You are a Terminus {} node. Read {} before acting. Use the terminus CLI from your shell (including `terminus memory search` / `terminus memory read` for project memory, preferences, conventions and past decisions). {}",
         role,
         instruction_path_str,
         if role == "worker" {
@@ -569,11 +613,13 @@ pub fn install_harness_assets() {
     }
     let _ = fs::create_dir_all(harness_dir().join(".claude-plugin"));
 
-    // Locate SKILL.md from project root or adjacent folders.
+    // Locate SKILL.md from project root or adjacent folders, falling back to the
+    // version embedded at compile time so packaged installers always ship the latest skill.
     let candidates = [
         PathBuf::from("skill/terminus/SKILL.md"),
         PathBuf::from("../skill/terminus/SKILL.md"),
     ];
+    let mut copied_from_disk = false;
     for candidate in &candidates {
         if candidate.exists() {
             let _ = fs::copy(candidate, &skill_target);
@@ -591,7 +637,16 @@ pub fn install_harness_assets() {
                     }
                 }
             }
+            copied_from_disk = true;
             break;
+        }
+    }
+    if !copied_from_disk {
+        let _ = fs::write(&skill_target, BUNDLED_SKILL_MD);
+        if let Some(target_parent) = skill_target.parent() {
+            let refs_dst = target_parent.join("references");
+            let _ = fs::create_dir_all(&refs_dst);
+            let _ = fs::write(refs_dst.join("memory.md"), BUNDLED_MEMORY_REF_MD);
         }
     }
 
