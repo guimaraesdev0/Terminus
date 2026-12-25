@@ -123,6 +123,7 @@ export const NotepadPanel = React.memo(React.forwardRef<HTMLDivElement, NotepadP
 
   const startFreeResize = (event: React.PointerEvent, direction: string) => {
     if (event.button !== 0 || !panelRootRef.current || !onResize) return;
+    if (event.ctrlKey || event.metaKey || event.isPrimary === false) return;
     event.preventDefault();
     event.stopPropagation();
     resizeCleanupRef.current?.();

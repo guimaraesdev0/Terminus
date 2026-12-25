@@ -320,6 +320,7 @@ body,
 }
 
 .runtime-canvas-viewport {
+  touch-action: none;
   background:
     linear-gradient(rgba(255, 255, 255, 0.026) 1px, transparent 1px) 0 0 / 42px 42px,
     linear-gradient(90deg, rgba(255, 255, 255, 0.026) 1px, transparent 1px) 0 0 / 42px 42px,

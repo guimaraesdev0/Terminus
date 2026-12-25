@@ -91,7 +91,7 @@ pub fn rewrite_html(html: &str, page_url: &Url, origin: &str, panel_id: &str) ->
     let without_csp = strip_csp_meta(html);
     let without_base = strip_base_tags(&without_csp);
     let rewritten = rewrite_html_urls(&without_base, page_url, origin, panel_id);
-    inject_base_tag(&rewritten, page_url)
+    inject_canvas_zoom_bridge(&inject_base_tag(&rewritten, page_url))
 }
 
 pub fn rewrite_css(css: &str, page_url: &Url, origin: &str, panel_id: &str) -> String {
@@ -204,6 +204,19 @@ fn strip_base_tags(html: &str) -> String {
     }
     out.push_str(&html[i..]);
     out
+}
+
+const CANVAS_ZOOM_BRIDGE_SCRIPT: &str = r#"<script>(function(){if(window.__terminusCanvasZoom)return;window.__terminusCanvasZoom=true;window.addEventListener("wheel",function(event){if(!event.ctrlKey&&!event.metaKey)return;event.preventDefault();event.stopPropagation();parent.postMessage({__terminusType:"canvas-zoom",deltaY:event.deltaY,clientX:event.clientX,clientY:event.clientY},"*");},{passive:false,capture:true});})();</script>"#;
+
+fn inject_canvas_zoom_bridge(html: &str) -> String {
+    if html.contains("__terminusCanvasZoom") {
+        return html.to_string();
+    }
+    let lower = html.to_ascii_lowercase();
+    if let Some(body_at) = lower.rfind("</body>") {
+        return format!("{}{}{}", &html[..body_at], CANVAS_ZOOM_BRIDGE_SCRIPT, &html[body_at..]);
+    }
+    format!("{}{}", html, CANVAS_ZOOM_BRIDGE_SCRIPT)
 }
 
 fn inject_base_tag(html: &str, page_url: &Url) -> String {

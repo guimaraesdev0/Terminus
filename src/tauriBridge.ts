@@ -107,6 +107,17 @@ function enhanceWebviewElement(el: HTMLElement): void {
       el.dispatchEvent(consoleEvt);
     } else if (data.__terminusType === 'navigate' && typeof data.url === 'string') {
       void loadURL(data.url);
+    } else if (data.__terminusType === 'canvas-zoom' && typeof data.deltaY === 'number') {
+      const rect = iframe.getBoundingClientRect();
+      const zoomEvent = new CustomEvent('terminus-canvas-zoom', {
+        bubbles: true,
+        detail: {
+          clientX: rect.left + (typeof data.clientX === 'number' ? data.clientX : 0),
+          clientY: rect.top + (typeof data.clientY === 'number' ? data.clientY : 0),
+          deltaY: data.deltaY
+        }
+      });
+      el.dispatchEvent(zoomEvent);
     } else if (data.__terminusType === 'exec-js-result' && typeof data.execId === 'number') {
       const pending = pendingExecs.get(data.execId);
       if (pending) {

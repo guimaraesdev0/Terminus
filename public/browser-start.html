@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
   <title>Terminus — Browser</title>
   <style>
     :root { color-scheme: dark; --bg:#050505; --fg:#e6e6e6; --muted:#8a8a8a; --line:#262626; --accent:#a78bfa; }
@@ -37,5 +37,13 @@
     </div>
   </main>
   <footer><span>Local start page · No external requests</span><code>terminus browser</code></footer>
+  <script>
+    window.addEventListener("wheel", function (event) {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      parent.postMessage({ __terminusType: "canvas-zoom", deltaY: event.deltaY, clientX: event.clientX, clientY: event.clientY }, "*");
+    }, { passive: false, capture: true });
+  </script>
 </body>
 </html>

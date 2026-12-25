@@ -405,6 +405,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const dragPreviewRafRef = useRef<number | null>(null);
   const canvasGestureRef = useRef(false);
   const applyDragPreviewDomRef = useRef<(preview: DragPreview) => void>(() => undefined);
+  const applyCanvasZoomRef = useRef<(clientX: number, clientY: number, deltaY: number) => void>(() => undefined);
+  const discardDragPreviewRef = useRef(false);
+  const activeCanvasPointersRef = useRef<Set<number>>(new Set());
   const panelFrameByIdRef = useRef<Map<string, PanelFrame>>(new Map());
   const textResizeCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -488,6 +491,27 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     dragPreviewRef.current = null;
     canvasGestureRef.current = Boolean(panDragRef.current);
     syncCanvasGestureClasses(Boolean(panDragRef.current), false);
+    if (discardDragPreviewRef.current) {
+      discardDragPreviewRef.current = false;
+      const surface = canvasSurfaceRef.current;
+      if (surface && preview) {
+        Object.keys(preview.panels).forEach((panelId) => {
+          const frame = panelFrameByIdRef.current.get(panelId);
+          const node = surface.querySelector(`.runtime-canvas-node[data-panel-id="${CSS.escape(panelId)}"]`) as HTMLElement | null;
+          if (!frame || !node) return;
+          node.style.left = `${frame.x}px`;
+          node.style.top = `${frame.y}px`;
+        });
+        Object.keys(preview.items).forEach((itemId) => {
+          const item = (session.canvasItems || []).find((entry) => entry.id === itemId);
+          const node = surface.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`) as HTMLElement | null;
+          if (!item || !node) return;
+          node.style.left = `${item.x}px`;
+          node.style.top = `${item.y}px`;
+        });
+      }
+      return;
+    }
     if (!preview) return;
 
     const panelIds = Object.keys(preview.panels);
@@ -1419,6 +1443,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     fromSide: RuntimeConnectionSide = 'right',
     fromRatio = 0.5
   ) => {
+    if (e.ctrlKey || e.metaKey || e.isPrimary === false) return;
     e.preventDefault();
     e.stopPropagation();
 
@@ -1549,6 +1574,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const startPanelDrag = (e: React.PointerEvent, panel: AgentPanel) => {
     const target = e.target as HTMLElement | null;
     if (e.button !== 0) return;
+    if (e.ctrlKey || e.metaKey || e.isPrimary === false) return;
+    if (activeCanvasPointersRef.current.size > 1) return;
     if (!target?.closest('.terminal-panel-drag-handle') || target.closest('button, input, form, webview')) return;
 
     e.preventDefault();
@@ -1624,6 +1651,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const startCanvasItemDrag = (e: React.PointerEvent, item: RuntimeCanvasItem) => {
     const target = e.target as HTMLElement | null;
     if (e.button !== 0) return;
+    if (e.ctrlKey || e.metaKey || e.isPrimary === false) return;
+    if (activeCanvasPointersRef.current.size > 1) return;
     if (target?.closest('button, input, textarea, select, a')) return;
 
     e.preventDefault();
@@ -1696,6 +1725,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
   const startCanvasItemResize = (e: React.PointerEvent, item: RuntimeCanvasItem, direction: TextResizeDirection) => {
     if (e.button !== 0 || item.type !== 'text') return;
+    if (e.ctrlKey || e.metaKey || e.isPrimary === false) return;
 
     e.preventDefault();
     e.stopPropagation();
@@ -1925,18 +1955,15 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const viewport = canvasViewportRef.current;
     if (!viewport) return;
 
-    const handleWheel = (event: WheelEvent) => {
-      if (!event.ctrlKey && !event.metaKey) return;
-      event.preventDefault();
-
+    const applyCanvasZoom = (clientX: number, clientY: number, deltaY: number) => {
       const currentZoom = zoomRef.current;
       const currentPan = panRef.current;
-      const nextZoom = clamp(currentZoom * Math.exp(-event.deltaY * 0.001), 0.35, 1.75);
+      const nextZoom = clamp(currentZoom * Math.exp(-deltaY * 0.001), 0.35, 1.75);
       if (nextZoom === currentZoom) return;
 
       const rect = viewport.getBoundingClientRect();
-      const pointerX = event.clientX - rect.left;
-      const pointerY = event.clientY - rect.top;
+      const pointerX = clientX - rect.left;
+      const pointerY = clientY - rect.top;
       const ratio = nextZoom / currentZoom;
       panRef.current = {
         x: pointerX - (pointerX - currentPan.x) * ratio,
@@ -1945,6 +1972,44 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       zoomRef.current = nextZoom;
       scheduleCameraFrame();
       scheduleCameraCommit();
+    };
+    applyCanvasZoomRef.current = applyCanvasZoom;
+
+    const interruptGesturesForZoom = () => {
+      if (dragCleanupRef.current) {
+        discardDragPreviewRef.current = true;
+        dragCleanupRef.current();
+      }
+      if (panDragRef.current) {
+        panDragRef.current = null;
+        canvasGestureRef.current = false;
+        syncCanvasGestureClasses(false, false);
+      }
+    };
+
+    const handleWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      interruptGesturesForZoom();
+      applyCanvasZoom(event.clientX, event.clientY, event.deltaY);
+    };
+
+    const handleForwardedZoom = (event: Event) => {
+      const detail = (event as CustomEvent<{ clientX: number; clientY: number; deltaY: number }>).detail;
+      if (!detail) return;
+      interruptGesturesForZoom();
+      applyCanvasZoom(detail.clientX, detail.clientY, detail.deltaY);
+    };
+
+    const handlePointerDownCapture = (event: PointerEvent) => {
+      activeCanvasPointersRef.current.add(event.pointerId);
+      if (activeCanvasPointersRef.current.size > 1) {
+        interruptGesturesForZoom();
+      }
+    };
+    const handlePointerUpCapture = (event: PointerEvent) => {
+      activeCanvasPointersRef.current.delete(event.pointerId);
     };
 
     const handleNativePanMove = (event: PointerEvent) => {
@@ -1961,10 +2026,18 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       scheduleCameraFrame();
     };
 
-    viewport.addEventListener('wheel', handleWheel, { passive: false });
+    viewport.addEventListener('wheel', handleWheel, { passive: false, capture: true });
+    viewport.addEventListener('terminus-canvas-zoom', handleForwardedZoom as EventListener);
+    viewport.addEventListener('pointerdown', handlePointerDownCapture, true);
+    viewport.addEventListener('pointerup', handlePointerUpCapture, true);
+    viewport.addEventListener('pointercancel', handlePointerUpCapture, true);
     viewport.addEventListener('pointermove', handleNativePanMove, { passive: false });
     return () => {
-      viewport.removeEventListener('wheel', handleWheel);
+      viewport.removeEventListener('wheel', handleWheel, true);
+      viewport.removeEventListener('terminus-canvas-zoom', handleForwardedZoom as EventListener);
+      viewport.removeEventListener('pointerdown', handlePointerDownCapture, true);
+      viewport.removeEventListener('pointerup', handlePointerUpCapture, true);
+      viewport.removeEventListener('pointercancel', handlePointerUpCapture, true);
       viewport.removeEventListener('pointermove', handleNativePanMove);
     };
   }, [scheduleCameraCommit, scheduleCameraFrame]);
