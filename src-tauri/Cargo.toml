@@ -1,6 +1,6 @@
 [package]
 name = "terminus-tauri"
-version = "1.1.0"
+version = "1.1.1"
 description = "Canvas-native multi-agent terminal orchestrator in Rust + Tauri"
 authors = ["Terminus Contributors"]
 license = "MIT"
