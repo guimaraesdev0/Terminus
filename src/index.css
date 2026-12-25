@@ -350,6 +350,15 @@ body,
   pointer-events: auto;
 }
 
+.runtime-canvas-viewport.is-panning .runtime-text-toolbar {
+  display: none !important;
+}
+
+.runtime-canvas-viewport.is-panning .runtime-canvas-item,
+.runtime-canvas-surface.is-interacting .runtime-canvas-item {
+  backdrop-filter: none;
+}
+
 .runtime-canvas-item {
   border-radius: 3px;
   backdrop-filter: blur(2px);

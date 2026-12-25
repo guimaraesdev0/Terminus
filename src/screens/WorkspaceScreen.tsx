@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Titlebar } from '../components/layout/Titlebar';
 import { Topbar } from '../components/layout/Topbar';
 import { Project } from '../utils/projectService';
@@ -341,8 +341,6 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const [agentConfigBusy, setAgentConfigBusy] = useState(false);
   const [agentConfigError, setAgentConfigError] = useState<string | null>(null);
   const [isDraggingNode, setIsDraggingNode] = useState(false);
-  const [isPanning, setIsPanning] = useState(false);
-  const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [draggingNodeIds, setDraggingNodeIds] = useState<string[]>([]);
   const [activeFlowNodeIds, setActiveFlowNodeIds] = useState<string[]>([]);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -366,7 +364,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       const prevTimer = timers.get(panelId);
       if (prevTimer !== undefined) {
         window.clearTimeout(prevTimer);
-      } else {
+      } else if (!canvasGestureRef.current) {
         setActiveFlowNodeIds((prev) => (prev.includes(panelId) ? prev : [...prev, panelId]));
       }
 
@@ -405,6 +403,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const statusZoomLabelRef = useRef<HTMLSpanElement>(null);
   const dragPreviewRef = useRef<DragPreview | null>(null);
   const dragPreviewRafRef = useRef<number | null>(null);
+  const canvasGestureRef = useRef(false);
+  const applyDragPreviewDomRef = useRef<(preview: DragPreview) => void>(() => undefined);
+  const panelFrameByIdRef = useRef<Map<string, PanelFrame>>(new Map());
   const textResizeCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     const viewport = canvasViewportRef.current;
@@ -420,7 +421,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     loading: boolean;
     error: string | null;
   } | null>(null);
-  const panDragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
+  const panDragRef = useRef<{ startX: number; startY: number; panX: number; panY: number; moved: boolean } | null>(null);
   const connectionDragRef = useRef<{ startClientX: number; startClientY: number; moved: boolean } | null>(null);
 
   const applyCameraTransform = useCallback(() => {
@@ -464,12 +465,17 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     setZoom(nextZoom);
   }, [applyCameraTransform]);
 
+  const syncCanvasGestureClasses = (panning: boolean, dragging: boolean) => {
+    canvasViewportRef.current?.classList.toggle('is-panning', panning);
+    canvasSurfaceRef.current?.classList.toggle('is-interacting', panning || dragging);
+  };
+
   const publishDragPreview = (preview: DragPreview) => {
     dragPreviewRef.current = preview;
     if (dragPreviewRafRef.current != null) return;
     dragPreviewRafRef.current = window.requestAnimationFrame(() => {
       dragPreviewRafRef.current = null;
-      setDragPreview(dragPreviewRef.current);
+      if (dragPreviewRef.current) applyDragPreviewDomRef.current(dragPreviewRef.current);
     });
   };
 
@@ -480,7 +486,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     }
     const preview = dragPreviewRef.current;
     dragPreviewRef.current = null;
-    setDragPreview(null);
+    canvasGestureRef.current = Boolean(panDragRef.current);
+    syncCanvasGestureClasses(Boolean(panDragRef.current), false);
     if (!preview) return;
 
     const panelIds = Object.keys(preview.panels);
@@ -731,9 +738,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const fallbackX = NODE_START_X + (index % 3) * 690;
     const fallbackY = NODE_START_Y + Math.floor(index / 3) * 430;
 
-    const preview = dragPreview?.panels[panel.id];
-    const saneX = preview ? preview.x : (item && isSaneCoord(item.x, item.y) ? item.x : fallbackX);
-    const saneY = preview ? preview.y : (item && isSaneCoord(item.x, item.y) ? item.y : fallbackY);
+    const saneX = item && isSaneCoord(item.x, item.y) ? item.x : fallbackX;
+    const saneY = item && isSaneCoord(item.x, item.y) ? item.y : fallbackY;
 
     return {
       x: saneX,
@@ -771,9 +777,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const canvasItemFrames = canvasItems.map((item, index) => {
     const fallbackX = NODE_START_X + (index % 3) * 320;
     const fallbackY = NODE_START_Y + 500 + Math.floor(index / 3) * 260;
-    const preview = dragPreview?.items[item.id];
-    const saneX = preview ? preview.x : (isSaneCoord(item.x, item.y) ? item.x : fallbackX);
-    const saneY = preview ? preview.y : (isSaneCoord(item.x, item.y) ? item.y : fallbackY);
+    const saneX = isSaneCoord(item.x, item.y) ? item.x : fallbackX;
+    const saneY = isSaneCoord(item.x, item.y) ? item.y : fallbackY;
     return {
       item,
       frame: {
@@ -1570,6 +1575,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const startY = e.clientY;
     const currentZoom = Number.isFinite(zoomRef.current) && zoomRef.current > 0.05 ? zoomRef.current : 1;
 
+    canvasGestureRef.current = true;
+    syncCanvasGestureClasses(false, true);
     setIsDraggingNode(true);
     setDraggingNodeIds([...dragPanelIds, ...dragItemIds]);
 
@@ -1641,6 +1648,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       .filter(({ panel: framePanel }) => dragPanelIds.includes(framePanel.id))
       .map(({ panel: framePanel, frame }) => ({ panel: framePanel, frame }));
 
+    canvasGestureRef.current = true;
+    syncCanvasGestureClasses(false, true);
     setIsDraggingNode(true);
     setDraggingNodeIds([...dragPanelIds, ...dragItemIds]);
 
@@ -1753,17 +1762,15 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     const target = e.target as HTMLElement | null;
     if (target?.closest('.runtime-canvas-node, .runtime-canvas-item, .runtime-text-toolbar, button, input, textarea, select, webview, iframe')) return;
 
-    patchSession((current) => ({ ...current, selectedPanelId: null }));
-    setSelectedPanelIds([]);
-    setSelectedCanvasItemIds([]);
-    setEditingTextItemId(null);
     panDragRef.current = {
       startX: e.clientX,
       startY: e.clientY,
       panX: panRef.current.x,
-      panY: panRef.current.y
+      panY: panRef.current.y,
+      moved: false
     };
-    setIsPanning(true);
+    canvasGestureRef.current = true;
+    syncCanvasGestureClasses(true, false);
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -1797,10 +1804,12 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     if (panDragRef.current) {
       e.preventDefault();
       const drag = panDragRef.current;
-      panRef.current = {
-        x: drag.panX + e.clientX - drag.startX,
-        y: drag.panY + e.clientY - drag.startY
-      };
+      const nextX = drag.panX + e.clientX - drag.startX;
+      const nextY = drag.panY + e.clientY - drag.startY;
+      if (Math.abs(e.clientX - drag.startX) > 2 || Math.abs(e.clientY - drag.startY) > 2) {
+        drag.moved = true;
+      }
+      panRef.current = { x: nextX, y: nextY };
       scheduleCameraFrame();
     }
   };
@@ -1881,9 +1890,14 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const stopPan = () => {
     if (panDragRef.current) {
       panDragRef.current = null;
+      canvasGestureRef.current = Boolean(dragPreviewRef.current);
+      syncCanvasGestureClasses(false, Boolean(dragPreviewRef.current) || isDraggingNode);
       applyCameraTransform();
       commitCameraState();
-      setIsPanning(false);
+      patchSession((current) => ({ ...current, selectedPanelId: null }));
+      setSelectedPanelIds([]);
+      setSelectedCanvasItemIds([]);
+      setEditingTextItemId(null);
     }
     setSelectionRect(null);
   };
@@ -1933,8 +1947,26 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       scheduleCameraCommit();
     };
 
+    const handleNativePanMove = (event: PointerEvent) => {
+      const drag = panDragRef.current;
+      if (!drag) return;
+      event.preventDefault();
+      if (Math.abs(event.clientX - drag.startX) > 2 || Math.abs(event.clientY - drag.startY) > 2) {
+        drag.moved = true;
+      }
+      panRef.current = {
+        x: drag.panX + event.clientX - drag.startX,
+        y: drag.panY + event.clientY - drag.startY
+      };
+      scheduleCameraFrame();
+    };
+
     viewport.addEventListener('wheel', handleWheel, { passive: false });
-    return () => viewport.removeEventListener('wheel', handleWheel);
+    viewport.addEventListener('pointermove', handleNativePanMove, { passive: false });
+    return () => {
+      viewport.removeEventListener('wheel', handleWheel);
+      viewport.removeEventListener('pointermove', handleNativePanMove);
+    };
   }, [scheduleCameraCommit, scheduleCameraFrame]);
 
   const fitAllNodesToView = useCallback(() => {
@@ -2087,6 +2119,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   });
 
   const panelFrameById = new Map(panelFrames.map(({ panel, frame }) => [panel.id, frame]));
+  panelFrameByIdRef.current = panelFrameById;
 
   const getBestAnchor = (
     frame: { x: number; y: number; w: number; h: number },
@@ -2108,9 +2141,16 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       .sort((a, b) => a.distance - b.distance)[0];
   };
 
+  const getLivePanelFrame = (panelId: string) => {
+    const frame = panelFrameByIdRef.current.get(panelId) || panelFrameById.get(panelId);
+    if (!frame) return undefined;
+    const preview = dragPreviewRef.current?.panels[panelId];
+    return preview ? { ...frame, x: preview.x, y: preview.y } : frame;
+  };
+
   const getConnectionAnchors = (connection: RuntimeConnection, connectionIndex: number) => {
-    const from = panelFrameById.get(connection.fromId);
-    const to = panelFrameById.get(connection.toId);
+    const from = getLivePanelFrame(connection.fromId);
+    const to = getLivePanelFrame(connection.toId);
     if (!from || !to) return null;
 
     if (connection.fromId === connection.toId) {
@@ -2231,10 +2271,53 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     );
   };
 
+  applyDragPreviewDomRef.current = (preview: DragPreview) => {
+    const surface = canvasSurfaceRef.current;
+    if (!surface) return;
+
+    Object.entries(preview.panels).forEach(([panelId, position]) => {
+      const node = surface.querySelector(`.runtime-canvas-node[data-panel-id="${CSS.escape(panelId)}"]`) as HTMLElement | null;
+      if (!node) return;
+      node.style.left = `${position.x}px`;
+      node.style.top = `${position.y}px`;
+    });
+
+    Object.entries(preview.items).forEach(([itemId, position]) => {
+      const node = surface.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`) as HTMLElement | null;
+      if (!node) return;
+      node.style.left = `${position.x}px`;
+      node.style.top = `${position.y}px`;
+    });
+
+    (session.connections || []).forEach((connection, index) => {
+      const group = surface.querySelector(`[data-connection-id="${CSS.escape(connection.id)}"]`);
+      if (!group) return;
+      const path = getRopePath(connection, index);
+      const anchors = getConnectionAnchors(connection, index);
+      if (!path || !anchors) return;
+      group.querySelectorAll('path').forEach((entry) => entry.setAttribute('d', path));
+      const circles = group.querySelectorAll('circle');
+      if (circles[0]) {
+        circles[0].setAttribute('cx', String(anchors.x1));
+        circles[0].setAttribute('cy', String(anchors.y1));
+      }
+      if (circles[1]) {
+        circles[1].setAttribute('cx', String(anchors.x2));
+        circles[1].setAttribute('cy', String(anchors.y2));
+      }
+    });
+  };
+
+  useLayoutEffect(() => {
+    applyCameraTransform();
+    syncCanvasGestureClasses(Boolean(panDragRef.current), Boolean(dragPreviewRef.current) || isDraggingNode);
+    if (dragPreviewRef.current) applyDragPreviewDomRef.current(dragPreviewRef.current);
+  });
+
   const getDraftPath = () => {
     if (!connectionDraft) return null;
 
-    const frame = panelFrameById.get(connectionDraft.fromId);
+    const frame = getLivePanelFrame(connectionDraft.fromId);
     if (!frame) return null;
 
     const fromSide = connectionDraft.fromSide || 'right';
@@ -2406,7 +2489,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
       <div
         ref={canvasViewportRef}
-        className={`flex-1 min-h-0 relative overflow-hidden cursor-grab active:cursor-grabbing runtime-canvas-viewport ${isPanning ? 'is-panning' : ''}`}
+        className="flex-1 min-h-0 relative overflow-hidden cursor-grab active:cursor-grabbing runtime-canvas-viewport"
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={stopPan}
@@ -2415,7 +2498,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       >
         <div
           ref={canvasSurfaceRef}
-          className={`absolute left-0 top-0 runtime-canvas-surface ${isDraggingNode || isPanning ? 'is-interacting' : ''} ${connectionDraft ? 'is-connecting' : ''}`}
+          className={`absolute left-0 top-0 runtime-canvas-surface ${isDraggingNode ? 'is-interacting' : ''} ${connectionDraft ? 'is-connecting' : ''}`}
           style={{
             width: CANVAS_WIDTH,
             height: CANVAS_HEIGHT,
@@ -2436,7 +2519,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                 activeFlowNodeIds.includes(connection.toId);
 
               return (
-                <g key={connection.id}>
+                <g key={connection.id} data-connection-id={connection.id}>
                   <path
                     d={path}
                     fill="none"
@@ -2567,6 +2650,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
             return (
               <div
                 key={item.id}
+                data-item-id={item.id}
                 className={`runtime-canvas-item absolute ${
                   item.type === 'comment'
                     ? 'border bg-warn/10 border-warn/30'
@@ -2699,7 +2783,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
             />
           ))}
         </div>
-        {selectedTextItem && textToolbarPosition && !selectionRect && !isPanning && (
+        {selectedTextItem && textToolbarPosition && !selectionRect && (
           <TextToolbar
             item={selectedTextItem}
             {...textToolbarPosition}
