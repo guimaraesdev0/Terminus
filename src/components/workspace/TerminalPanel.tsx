@@ -14,6 +14,44 @@ import { BROWSER_START_URL, browserPartition, DEFAULT_BROWSER_SETTINGS, MIN_BROW
 export type AgentPanel = RuntimePanel;
 export type { AgentProvider, AgentRuntimeRole };
 
+const CORRECTED_MOUSE_EVENT = '__terminusCorrectedMouse';
+
+const getElementScale = (element: HTMLElement) => {
+  const rect = element.getBoundingClientRect();
+  return {
+    x: element.offsetWidth > 0 ? rect.width / element.offsetWidth : 1,
+    y: element.offsetHeight > 0 ? rect.height / element.offsetHeight : 1
+  };
+};
+
+const correctMouseEventForScale = (event: MouseEvent, screen: HTMLElement): MouseEvent | null => {
+  if ((event as MouseEvent & { [CORRECTED_MOUSE_EVENT]?: boolean })[CORRECTED_MOUSE_EVENT]) return null;
+  const scale = getElementScale(screen);
+  if (Math.abs(scale.x - 1) < 0.001 && Math.abs(scale.y - 1) < 0.001) return null;
+
+  const rect = screen.getBoundingClientRect();
+  const corrected = new MouseEvent(event.type, {
+    bubbles: true,
+    cancelable: true,
+    composed: true,
+    view: window,
+    detail: event.detail,
+    screenX: event.screenX,
+    screenY: event.screenY,
+    clientX: rect.left + (event.clientX - rect.left) / scale.x,
+    clientY: rect.top + (event.clientY - rect.top) / scale.y,
+    ctrlKey: event.ctrlKey,
+    shiftKey: event.shiftKey,
+    altKey: event.altKey,
+    metaKey: event.metaKey,
+    button: event.button,
+    buttons: event.buttons,
+    relatedTarget: event.relatedTarget
+  });
+  (corrected as MouseEvent & { [CORRECTED_MOUSE_EVENT]?: boolean })[CORRECTED_MOUSE_EVENT] = true;
+  return corrected;
+};
+
 interface TerminalPanelProps extends React.HTMLAttributes<HTMLDivElement> {
   panel: AgentPanel;
   isSelected?: boolean;
@@ -159,6 +197,42 @@ export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, Termina
       term.loadAddon(fitAddon);
       term.open(terminalContainerRef.current);
 
+      const screenElement = terminalContainerRef.current.querySelector('.xterm-screen') as HTMLElement | null;
+      let selecting = false;
+      const refitTerminal = () => {
+        try {
+          fitAddon.fit();
+          syncShellDimensions();
+        } catch (e) {}
+      };
+      const forwardCorrectedMouseEvent = (event: MouseEvent) => {
+        if (!screenElement) return;
+        const targetInside = event.target instanceof Node && terminalContainerRef.current?.contains(event.target);
+        if (!selecting && !targetInside) return;
+        const corrected = correctMouseEventForScale(event, screenElement);
+        if (!corrected) return;
+        event.stopImmediatePropagation();
+        (event.target instanceof EventTarget ? event.target : screenElement).dispatchEvent(corrected);
+      };
+      const handleMouseDownCapture = (event: MouseEvent) => {
+        selecting = event.button === 0;
+        forwardCorrectedMouseEvent(event);
+      };
+      const handleMouseUpCapture = (event: MouseEvent) => {
+        forwardCorrectedMouseEvent(event);
+        selecting = false;
+      };
+      terminalContainerRef.current.addEventListener('mousedown', handleMouseDownCapture, true);
+      terminalContainerRef.current.addEventListener('mouseup', handleMouseUpCapture, true);
+      terminalContainerRef.current.addEventListener('mousemove', forwardCorrectedMouseEvent, true);
+      terminalContainerRef.current.addEventListener('dblclick', forwardCorrectedMouseEvent, true);
+      terminalContainerRef.current.addEventListener('click', forwardCorrectedMouseEvent, true);
+      document.addEventListener('mousemove', forwardCorrectedMouseEvent, true);
+      document.addEventListener('mouseup', handleMouseUpCapture, true);
+      void document.fonts?.ready.then(() => {
+        if (termRef.current === term) refitTerminal();
+      });
+
       const syncShellDimensions = () => {
         window.ipcRenderer.send('resize-shell-session', {
           id: panel.id,
@@ -170,10 +244,7 @@ export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, Termina
       const onResizeDisposable = term.onResize(syncShellDimensions);
 
       setTimeout(() => {
-        try {
-          fitAddon.fit();
-          syncShellDimensions();
-        } catch (e) {}
+        refitTerminal();
       }, 50);
 
       termRef.current = term;
@@ -267,6 +338,13 @@ export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, Termina
         window.ipcRenderer.off('shell-data', handleShellData);
         window.ipcRenderer.off('shell-reset', handleShellReset);
         window.ipcRenderer.off('theme-updated', handleThemeUpdated);
+        terminalContainerRef.current?.removeEventListener('mousedown', handleMouseDownCapture, true);
+        terminalContainerRef.current?.removeEventListener('mouseup', handleMouseUpCapture, true);
+        terminalContainerRef.current?.removeEventListener('mousemove', forwardCorrectedMouseEvent, true);
+        terminalContainerRef.current?.removeEventListener('dblclick', forwardCorrectedMouseEvent, true);
+        terminalContainerRef.current?.removeEventListener('click', forwardCorrectedMouseEvent, true);
+        document.removeEventListener('mousemove', forwardCorrectedMouseEvent, true);
+        document.removeEventListener('mouseup', handleMouseUpCapture, true);
         resizeObserver.disconnect();
         term.dispose();
         termRef.current = null;
@@ -420,6 +498,7 @@ export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, Termina
   const startFreeResize = (event: React.PointerEvent, direction: string) => {
     const handleResize = onResize || onBrowserResize;
     if (event.button !== 0 || !panelRootRef.current || !handleResize) return;
+    if (event.ctrlKey || event.metaKey || event.isPrimary === false) return;
     event.preventDefault(); event.stopPropagation();
     browserResizeCleanupRef.current?.();
     const node = panelRootRef.current;
