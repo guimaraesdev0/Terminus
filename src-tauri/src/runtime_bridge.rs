@@ -533,12 +533,17 @@ async fn handle_action(
             if panel.get("type").and_then(|v| v.as_str()) != Some("shell") {
                 return Err((500, format!("Panel is not a terminal: {}", panel_id)));
             }
-            let input = payload.get("input").and_then(|v| v.as_str()).unwrap_or("");
+            let raw_input = payload.get("input").and_then(|v| v.as_str()).unwrap_or("");
+            let prepared = crate::image_prompt::prepare_worker_prompt(&panel, raw_input);
+            let input = prepared.as_str();
             let append_nl = payload
                 .get("appendNewline")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
             if !input.is_empty() {
+                if input.contains(crate::image_prompt::IMAGE_POST_MARKER) {
+                    crate::image_prompt::log_image_worker_prompt(&panel, input);
+                }
                 let r = terminals::write_to_shell_session(panel_id, input);
                 if r.get("success").and_then(|v| v.as_bool()) != Some(true) {
                     return Err((500, "Failed to write to terminal.".to_string()));

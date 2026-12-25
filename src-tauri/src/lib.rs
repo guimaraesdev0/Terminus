@@ -1,4 +1,5 @@
 pub mod agents;
+pub mod image_prompt;
 pub mod android;
 pub mod browser;
 pub mod browser_proxy;

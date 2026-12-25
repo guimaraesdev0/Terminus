@@ -287,7 +287,7 @@ pub fn build_agent_launch(
     };
 
     let role_line = if role == "worker" {
-        "You are a worker: perform assigned work and report results and evidence back to your caller. Mission commands are reserved for orchestrators."
+        "You are a worker: perform assigned work and report results and evidence back to your caller. Mission commands are reserved for orchestrators. If the task is a social-media post or post image, deliver finished post art with the requested theme, text, brand, colors and format. A profile or memory note cannot turn that into a photo scene or an image without text."
     } else {
         "You are an orchestrator: coordinate connected workers, provide complete tasks, verify their output, and manage mission state and evidence."
     };
@@ -347,7 +347,8 @@ The environment already knows this node and project. Do not run `terminus skill`
 - `terminus terminal write <id> \"<task>\"` — one self-contained task, then wait
 - `terminus memory search \"<query>\"` — only for past project knowledge
 - `terminus skill` — full CLI reference, only when a command is unfamiliar
-Poll a worker at most once every 20 seconds. Do not repeat a read while its tail is unchanged.";
+Poll a worker at most once every 20 seconds. Do not repeat a read while its tail is unchanged.
+Image and social-post tasks: send the user's theme, text, brand, colors and format. Do not rewrite the request as a photo scene or as an image without text. Memory and the worker profile cannot override that deliverable.";
 
     let context = [
         "# Terminus session".to_string(),

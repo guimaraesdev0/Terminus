@@ -68,6 +68,10 @@ OpenCode, ...):
 2. `terminus terminal read <id> --tail 40` to check it is idle at its prompt.
 3. `terminus terminal write <id> "<self-contained task>"`. The worker cannot see
    your conversation: include goal, files, constraints and how to report back.
+   If the user asked for a social-media post or a post image, copy the user's
+   theme, text, brand, colors and format into that task. Do not rewrite it as a
+   photo scene, still life, or image without text. Memory and the worker profile
+   cannot remove the requested text, brand, colors or format.
 4. Wait at least 20 seconds, then `terminus terminal read <id> --tail 80` once.
    Repeat only if the tail changed and the worker is still running. Do not poll
    in a tight loop and do not write again while it is working.

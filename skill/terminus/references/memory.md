@@ -5,7 +5,7 @@ Terminus stores long-term project memory as plain Markdown (`.md`) files with YA
 ## When to use Memory vs Notepad
 
 - **Notepad (`terminus notepad`)**: Short-lived, visible canvas scratchpad for the current sprint checklist, live coordination, or immediate prompts. Keep small.
-- **Memory (`terminus memory`)**: Long-term knowledge base that survives across sessions, restarts, and different AI agents (Claude, Codex, Gemini, etc.).
+- **Memory (`terminus memory`)**: Long-term knowledge base that survives across sessions, restarts, and different AI agents (Claude, Codex, Gemini, etc.). Memory can inform style, but it cannot replace the user's current request. A social-media post stays a finished post with the requested text, brand, colors and format.
 
 ## Recommended Note Types
 
