@@ -11,7 +11,6 @@ use chrono::Utc;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -87,7 +86,14 @@ async fn handle_connection(
     }
 
     if method == "GET" && path.starts_with("/browser-proxy") {
-        return handle_browser_proxy(&mut stream, path).await;
+        let host = header_str
+            .lines()
+            .find(|line| line.to_ascii_lowercase().starts_with("host:"))
+            .and_then(|line| line.split_once(':').map(|(_, value)| value.trim().to_string()))
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| "127.0.0.1".to_string());
+        let origin = format!("http://{host}");
+        return handle_browser_proxy(&mut stream, path, &origin).await;
     }
 
     if method != "POST" || path != "/runtime" {
@@ -1495,7 +1501,7 @@ fn query_param(path: &str, key: &str) -> Option<String> {
     None
 }
 
-async fn handle_browser_proxy(stream: &mut TcpStream, path: &str) -> Result<(), String> {
+async fn handle_browser_proxy(stream: &mut TcpStream, path: &str, origin: &str) -> Result<(), String> {
     let Some(target_url) = query_param(path, "url").filter(|u| !u.trim().is_empty()) else {
         return write_http_response(stream, 400, "text/plain; charset=utf-8", b"Missing url").await;
     };
@@ -1513,68 +1519,24 @@ async fn handle_browser_proxy(stream: &mut TcpStream, path: &str) -> Result<(), 
         return write_http_response(stream, 400, "text/plain; charset=utf-8", msg.as_bytes()).await;
     }
 
+    let panel_id = query_param(path, "panelId").unwrap_or_else(|| "default".to_string());
     let url_clone = target_url.clone();
+    let origin_clone = origin.to_string();
     let fetched = tokio::task::spawn_blocking(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(8))
-            .timeout_read(Duration::from_secs(15))
-            .build();
-        let req = agent
-            .get(&url_clone)
-            .set(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            )
-            .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-        match req.call() {
-            Ok(resp) => {
-                let final_url = resp.get_url().to_string();
-                let ct = resp.content_type().to_string();
-                let mut data = Vec::new();
-                let _ = std::io::Read::take(resp.into_reader(), 10 * 1024 * 1024)
-                    .read_to_end(&mut data);
-                Ok((200u16, ct, final_url, data))
-            }
-            Err(ureq::Error::Status(code, resp)) => {
-                let final_url = resp.get_url().to_string();
-                let ct = resp.content_type().to_string();
-                let mut data = Vec::new();
-                let _ = std::io::Read::take(resp.into_reader(), 2 * 1024 * 1024)
-                    .read_to_end(&mut data);
-                Ok((code, ct, final_url, data))
-            }
-            Err(e) => Err(e.to_string()),
-        }
+        crate::browser_proxy::fetch_proxied(&url_clone, &panel_id, &origin_clone)
     })
     .await
     .map_err(|e| e.to_string())?;
 
     match fetched {
-        Ok((status, content_type, final_url, bytes)) => {
-            if content_type.contains("text/html") {
-                let html = String::from_utf8_lossy(&bytes).to_string();
-                let base_tag = format!("<base href=\"{}\">", final_url.replace('"', "&quot;"));
-                let rewritten = if let Some(idx) = html.to_ascii_lowercase().find("<head>") {
-                    let insert_at = idx + 6;
-                    format!("{}{}{}", &html[..insert_at], base_tag, &html[insert_at..])
-                } else {
-                    format!("{}{}", base_tag, html)
-                };
-                write_http_response(
-                    stream,
-                    status,
-                    "text/html; charset=utf-8",
-                    rewritten.as_bytes(),
-                )
-                .await
-            } else {
-                let ct = if content_type.is_empty() {
-                    "application/octet-stream"
-                } else {
-                    content_type.as_str()
-                };
-                write_http_response(stream, status, ct, &bytes).await
-            }
+        Ok(proxied) => {
+            write_http_response(
+                stream,
+                proxied.status,
+                &proxied.content_type,
+                &proxied.body,
+            )
+            .await
         }
         Err(err) => {
             let html = format!(

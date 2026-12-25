@@ -36,4 +36,5 @@ chrono = { version = "0.4", features = ["serde"] }
 sysinfo = "0.31"
 rfd = "0.15"
 ureq = { version = "2", features = ["json"] }
+url = "2"
 dirs = "5"

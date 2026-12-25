@@ -132,6 +132,15 @@ function enhanceWebviewElement(el: HTMLElement): void {
     } catch {
       // Cross-origin frame
     }
+    try {
+      const loaded = new URL(iframe.src);
+      const proxied = loaded.searchParams.get('url');
+      if (loaded.pathname === '/browser-proxy' && proxied) {
+        currentUrl = proxied;
+      }
+    } catch {
+      // Keep the last requested URL when the frame location is opaque.
+    }
     const navUrl = currentUrl || 'terminus://browser/start';
     const navEvent = new CustomEvent('did-navigate', {
       detail: { url: navUrl, isMainFrame: true }

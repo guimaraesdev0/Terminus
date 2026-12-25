@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod android;
 pub mod browser;
+pub mod browser_proxy;
 pub mod cli;
 pub mod memory;
 pub mod missions;
