@@ -2,12 +2,13 @@
  * Backend API configuration for Terminus.
  *
  * Default development endpoint: http://localhost:3000/api (Next.js internal backend in terminus-landingpagept2)
- * Default production endpoint: https://terminusdev.app/api (Vercel Hobby zero-cost deployment)
+ * Default production endpoint: https://www.terminusdev.app/api (Vercel Hobby zero-cost deployment)
+ * Call the www host directly so the desktop WebView fetch stays on a CORS-enabled response.
  * Can be overridden at build time via VITE_API_BASE_URL or at runtime via localStorage ('terminus_api_url').
  */
 export const API_CONFIG = {
   LOCAL_BACKEND_URL: 'http://localhost:3000/api',
-  PRODUCTION_BACKEND_URL: 'https://terminusdev.app/api',
+  PRODUCTION_BACKEND_URL: 'https://www.terminusdev.app/api',
   /**
    * Controls whether the in-app News & Changelogs modal/button is enabled inside the desktop app.
    * Disabled by default (`false`) for launch so only the Auto-Update & Update Banner are active.

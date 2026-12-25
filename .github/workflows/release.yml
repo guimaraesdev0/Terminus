@@ -97,8 +97,8 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       CHANNEL: ${{ needs.version.outputs.channel }}
       TERMINUS_RELEASE_CHANNEL: ${{ needs.version.outputs.channel }}
-      TERMINUS_UPDATE_URL: ${{ vars.TERMINUS_UPDATE_URL || 'https://terminusdev.app/api/releases' }}
-      VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://terminusdev.app/api' }}
+      TERMINUS_UPDATE_URL: ${{ vars.TERMINUS_UPDATE_URL || 'https://www.terminusdev.app/api/releases' }}
+      VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://www.terminusdev.app/api' }}
       TERMINUS_BUNDLE_PLATFORM: ${{ matrix.platform }}
       TERMINUS_BUNDLE_ARCH: ${{ matrix.arch }}
       TERMINUS_BUNDLE_TARGET: ${{ matrix.cross && matrix.rustTarget || '' }}

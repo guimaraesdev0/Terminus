@@ -496,9 +496,8 @@ pub fn submit_report(
 pub fn build_mission_dispatch_prompt(mission: &Mission) -> String {
     [
         format!("Terminus mission {} is active and RUNNING. Start it now.", mission.id),
-        "Use the terminus CLI from your shell (run terminus skill first if you have not read the guide).".to_string(),
-        "Run terminus mission active and terminus graph.".to_string(),
-        "Create mission tasks before delegating work, and use only nodes connected to this orchestrator.".to_string(),
+        "Do not run terminus skill, whoami, or graph before the first action.".to_string(),
+        "Create mission tasks before delegating, and use only nodes connected to this orchestrator. Call terminus graph only if you do not already know those nodes.".to_string(),
         "Execute the objective now; do not wait for another user prompt.".to_string(),
         "Update task status with evidence, submit a final mission report, and transition the mission only when every acceptance criterion is satisfied.".to_string(),
     ]

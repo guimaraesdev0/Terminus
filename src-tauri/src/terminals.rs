@@ -618,7 +618,7 @@ pub fn configure_shell_agent(
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(1200));
                 let _ = write_to_shell_session(&node_id, &prompt);
-                std::thread::sleep(Duration::from_millis(400));
+                std::thread::sleep(Duration::from_millis(120));
                 let _ = write_to_shell_session(&node_id, "\r");
             });
         }
@@ -704,7 +704,7 @@ pub fn dispatch_mission_if_running(project_path: &str, mission: &missions::Missi
         let prompt = build_mission_dispatch_prompt(mission);
         std::thread::spawn(move || {
             let _ = write_to_shell_session(&node_id, &prompt);
-            std::thread::sleep(Duration::from_millis(400));
+            std::thread::sleep(Duration::from_millis(120));
             let _ = write_to_shell_session(&node_id, "\r");
         });
     }

@@ -841,17 +841,22 @@ function App() {
     }
   };
 
-  const hydrateRuntimeSession = async (projectPath: string) => {
-    if (runtimeSessionsRef.current[projectPath]) return;
+  const hydrateRuntimeSession = async (projectPath: string, onSessionReady?: () => void) => {
+    if (runtimeSessionsRef.current[projectPath]) {
+      onSessionReady?.();
+      return;
+    }
 
     const result = await window.ipcRenderer.invoke('load-runtime-session', projectPath);
     if (!result?.success) {
       console.error('Failed to load persisted runtime session:', result?.error || 'Unknown error');
+      onSessionReady?.();
       return;
     }
 
     const persisted = result.session as ProjectRuntimeSession | null;
     if (!persisted) {
+      onSessionReady?.();
       await attachActiveShellSessions(projectPath);
       return;
     }
@@ -868,6 +873,7 @@ function App() {
     };
 
     setRuntimeSessions((current) => ({ ...current, [projectPath]: session }));
+    onSessionReady?.();
 
     // Terminals reopen as they were left: plain shells re-run their initial
     // command, agent terminals relaunch their harness and resume the recorded
@@ -1025,8 +1031,9 @@ function App() {
     setRecentProject(data.recent);
     setProjectHistory(data.history || []);
 
-    await hydrateRuntimeSession(updatedProj.pt);
-    handleNavigate('workspace', updatedProj);
+    await hydrateRuntimeSession(updatedProj.pt, () => {
+      handleNavigate('workspace', updatedProj);
+    });
   };
 
   // Any existing folder can be opened; no project-local configuration is required.

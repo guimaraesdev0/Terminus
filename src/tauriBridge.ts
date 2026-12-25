@@ -426,7 +426,21 @@ export function installTauriBridge(): void {
     channelUnlisten.set(channel, sub);
   };
 
+  const shellWriteTail = new Map<string, Promise<unknown>>();
+
   const ipcInvoke = async (channel: string, ...args: any[]): Promise<any> => {
+    if (channel === 'write-to-shell') {
+      const payload = args[0] ?? {};
+      const id = String(payload.id ?? '');
+      const previous = shellWriteTail.get(id) ?? Promise.resolve();
+      const run = previous.catch(() => undefined).then(() => ipcInvokeNow(channel, args));
+      shellWriteTail.set(id, run);
+      return run;
+    }
+    return ipcInvokeNow(channel, args);
+  };
+
+  const ipcInvokeNow = async (channel: string, args: any[]): Promise<any> => {
     if (channel === 'speech:get-model-status') {
       return whisper.getStatus();
     }

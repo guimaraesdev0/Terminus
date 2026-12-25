@@ -119,12 +119,6 @@ export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, Termina
   const panelRootRef = useRef<HTMLDivElement | null>(null);
   const browserResizeCleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => () => browserResizeCleanupRef.current?.(), []);
-  const isSelectedRef = useRef(isSelected);
-
-  useEffect(() => {
-    isSelectedRef.current = isSelected;
-  }, [isSelected]);
-
   useEffect(() => {
     if (panel.type !== 'shell' || !terminalContainerRef.current) return;
 
@@ -190,7 +184,10 @@ export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, Termina
         fontFamily: '"JetBrains Mono", "MesloLGS NF", "Fira Code", ui-monospace, SFMono-Regular, monospace',
         fontSize: 12,
         scrollback: 1500,
-        cursorBlink: true
+        cursorBlink: true,
+        windowsPty: navigator.userAgent.includes('Windows')
+          ? { backend: 'conpty', buildNumber: 22631 }
+          : undefined
       });
 
       const fitAddon = new FitAddon();
@@ -214,21 +211,29 @@ export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, Termina
         event.stopImmediatePropagation();
         (event.target instanceof EventTarget ? event.target : screenElement).dispatchEvent(corrected);
       };
+      const attachDocumentSelectionListeners = () => {
+        document.addEventListener('mousemove', forwardCorrectedMouseEvent, true);
+        document.addEventListener('mouseup', handleMouseUpCapture, true);
+      };
+      const detachDocumentSelectionListeners = () => {
+        document.removeEventListener('mousemove', forwardCorrectedMouseEvent, true);
+        document.removeEventListener('mouseup', handleMouseUpCapture, true);
+      };
       const handleMouseDownCapture = (event: MouseEvent) => {
         selecting = event.button === 0;
+        if (selecting) attachDocumentSelectionListeners();
         forwardCorrectedMouseEvent(event);
       };
       const handleMouseUpCapture = (event: MouseEvent) => {
         forwardCorrectedMouseEvent(event);
         selecting = false;
+        detachDocumentSelectionListeners();
       };
       terminalContainerRef.current.addEventListener('mousedown', handleMouseDownCapture, true);
       terminalContainerRef.current.addEventListener('mouseup', handleMouseUpCapture, true);
       terminalContainerRef.current.addEventListener('mousemove', forwardCorrectedMouseEvent, true);
       terminalContainerRef.current.addEventListener('dblclick', forwardCorrectedMouseEvent, true);
       terminalContainerRef.current.addEventListener('click', forwardCorrectedMouseEvent, true);
-      document.addEventListener('mousemove', forwardCorrectedMouseEvent, true);
-      document.addEventListener('mouseup', handleMouseUpCapture, true);
       void document.fonts?.ready.then(() => {
         if (termRef.current === term) refitTerminal();
       });
@@ -249,8 +254,7 @@ export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, Termina
 
       termRef.current = term;
       const onDataDisposable = term.onData((data: string) => {
-        if (!isSelectedRef.current) return;
-        window.ipcRenderer.invoke('write-to-shell', {
+        window.ipcRenderer.send('write-to-shell', {
           id: panel.id,
           command: data
         });
@@ -643,15 +647,14 @@ export const TerminalPanel = React.memo(React.forwardRef<HTMLDivElement, Termina
         <div className="flex-1 flex flex-col min-h-0 bg-panel relative overflow-hidden">
           <div
             className="flex-1 p-2 relative"
+            onMouseDown={() => {
+              onSelectPanel?.(panel.id);
+              if (termRef.current) {
+                termRef.current.options.disableStdin = false;
+                termRef.current.focus();
+              }
+            }}
           >
-            {!isSelected && (
-              <button
-                type="button"
-                onClick={() => onSelectPanel && onSelectPanel(panel.id)}
-                className="absolute inset-0 z-20 bg-transparent cursor-default border-none"
-                aria-label="Select terminal"
-              />
-            )}
             <div
               ref={terminalContainerRef}
               className="w-full h-full"

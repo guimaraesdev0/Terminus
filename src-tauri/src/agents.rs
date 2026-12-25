@@ -286,10 +286,6 @@ pub fn build_agent_launch(
         mission_prompt
     };
 
-    let skill_guide = fs::read_to_string(harness_skill_path())
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| BUNDLED_SKILL_MD.to_string());
     let role_line = if role == "worker" {
         "You are a worker: perform assigned work and report results and evidence back to your caller. Mission commands are reserved for orchestrators."
     } else {
@@ -327,7 +323,7 @@ pub fn build_agent_launch(
         )
     };
     let memory_section = format!(
-        "\n## Project Memory (REQUIRED CHECK)\nThis project has a persistent long-term memory graph accessible via `terminus memory`.\nWhenever the user asks about their preferences, writing style, conventions, rules, architecture, past decisions, bugs, or previous work — OR before saying you do not know — ALWAYS run `terminus memory search \"<keywords>\"` or `terminus memory list` first, then read matching notes with `terminus memory read <slug>`.\n{}\n",
+        "\n## Project memory\nSearch with `terminus memory search \"<keywords>\"` only when the question depends on a past decision, convention, bug, or handoff. Read at most the matching notes. Do not list or reread memory on every turn.\n{}\n",
         memory_index
     );
 
@@ -340,8 +336,18 @@ pub fn build_agent_launch(
     };
     let active_mission_section = match effective_mission_prompt {
         Some(mp) => format!("\n## Active mission\n{}", mp),
-        None => "\nRead this session context, identify yourself with terminus whoami, then wait for the user or connected orchestrator to assign work.".to_string(),
+        None => "\nAnswer the user directly. Call `terminus whoami` or `terminus graph` only when you are about to control another node.".to_string(),
     };
+
+    let cli_cheat_sheet = "\
+## Terminus commands
+The environment already knows this node and project. Do not run `terminus skill`, `whoami`, or `graph` before a normal reply.
+- `terminus graph` — connected nodes, only before delegating
+- `terminus terminal read <id> --tail 40` — last lines, not the full scrollback
+- `terminus terminal write <id> \"<task>\"` — one self-contained task, then wait
+- `terminus memory search \"<query>\"` — only for past project knowledge
+- `terminus skill` — full CLI reference, only when a command is unfamiliar
+Poll a worker at most once every 20 seconds. Do not repeat a read while its tail is unchanged.";
 
     let context = [
         "# Terminus session".to_string(),
@@ -349,12 +355,11 @@ pub fn build_agent_launch(
             "You are the {} node {} in the Terminus project {}.",
             role, node_id, project_path
         ),
-        "Run terminus whoami and terminus graph before controlling other nodes. The environment already identifies your node and project.".to_string(),
         "Only control targets connected to your node. The saved agent profile does not grant additional permissions.".to_string(),
         role_line.to_string(),
         memory_section,
         profile_section,
-        format!("\n## Terminus CLI guide\n{}", skill_guide),
+        cli_cheat_sheet.to_string(),
         active_mission_section,
     ]
     .join("\n\n");
@@ -363,7 +368,7 @@ pub fn build_agent_launch(
     let instruction_path_str = instruction_path.to_string_lossy().to_string();
 
     let short_hint = format!(
-        "You are a Terminus {} node. Read {} before acting. Use the terminus CLI from your shell (including `terminus memory search` / `terminus memory read` for project memory, preferences, conventions and past decisions). {}",
+        "You are a Terminus {} node. Read {} once before acting. Answer directly; use the terminus CLI only when you need another node, a terminal, or past project memory. {}",
         role,
         instruction_path_str,
         if role == "worker" {
@@ -379,7 +384,7 @@ pub fn build_agent_launch(
     let _ = fs::create_dir_all(&dot_agents_skill_dir);
 
     let skill_description = format!(
-        "Required session context for the Terminus {} node. Read before any assigned task. Includes its agent profile and CLI guide.",
+        "Session role and short command list for the Terminus {} node. Run terminus skill only for an unfamiliar command.",
         role
     );
     let skill_content = format!(
@@ -405,16 +410,20 @@ pub fn build_agent_launch(
 
     let _ = fs::create_dir_all(context_dir.join("rules"));
     let _ = fs::create_dir_all(context_dir.join(".agents").join("rules"));
+    let pointer = format!(
+        "Terminus session instructions: {}. Read that file once. Do not inline it again.\n",
+        instruction_path_str
+    );
     let _ = fs::write(
         context_dir.join("rules").join("terminus.mdc"),
         format!(
-            "---\ndescription: Terminus session role and profile\nalwaysApply: true\n---\n\n{}",
-            context
+            "---\ndescription: Terminus session pointer\nalwaysApply: true\n---\n\n{}",
+            pointer
         ),
     );
     let _ = fs::write(
         context_dir.join(".agents").join("rules").join("terminus.md"),
-        &context,
+        &pointer,
     );
     let _ = fs::write(context_dir.join("AGENTS.md"), &context);
     let _ = fs::write(context_dir.join("GEMINI.md"), &context);

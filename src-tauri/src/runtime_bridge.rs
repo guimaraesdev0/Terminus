@@ -546,7 +546,7 @@ async fn handle_action(
             }
             if append_nl {
                 if !input.is_empty() {
-                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    tokio::time::sleep(Duration::from_millis(120)).await;
                 }
                 let r = terminals::write_to_shell_session(panel_id, "\r");
                 if r.get("success").and_then(|v| v.as_bool()) != Some(true) {

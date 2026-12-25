@@ -14,7 +14,7 @@ Context
 Terminals
   terminus terminal open [--name N] [--command CMD] [--role shell|worker|orchestrator] [--provider CLI] [--agent PROFILE_ID]
   terminus agent list|get <profileId>
-  terminus terminal read <panelId> [--tail N] [--raw] [--json]
+  terminus terminal read <panelId> [--tail N] [--raw] [--json]   default tail 80; --tail 0 prints the full buffer
   terminus terminal write <panelId> <text...> [--no-enter] [--stdin]
   terminus terminal key <panelId> <key...>
   terminus panel close <panelId>
@@ -382,12 +382,11 @@ fn execute_cli(argv: &[String]) -> Result<(), String> {
                     } else {
                         strip_ansi(raw)
                     };
-                    if let Some(tail) = parsed.int_flag("tail")? {
-                        if tail > 0 {
-                            let lines: Vec<&str> = text.trim_end().lines().collect();
-                            let start = lines.len().saturating_sub(tail as usize);
-                            text = lines[start..].join("\n");
-                        }
+                    let tail = parsed.int_flag("tail")?.unwrap_or(80);
+                    if tail > 0 {
+                        let lines: Vec<&str> = text.trim_end().lines().collect();
+                        let start = lines.len().saturating_sub(tail as usize);
+                        text = lines[start..].join("\n");
                     }
                     if parsed.has_flag("json") {
                         print_json(&json!({

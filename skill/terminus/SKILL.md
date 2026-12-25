@@ -33,7 +33,7 @@ from its environment; never pass a node id or project path for yourself.
 
 ```
 terminus graph                                    # connected nodes: id, name, type, role, provider, running
-terminus terminal read <panelId> --tail 60        # last 60 lines, ANSI stripped
+terminus terminal read <panelId>                  # last 80 lines by default; --tail N to change, --tail 0 for all
 terminus terminal write <panelId> "<prompt>"      # types the text and presses Enter
 terminus terminal write <panelId> --stdin < file  # long or multi-line prompts without quoting issues
 terminus terminal key <panelId> ctrl-c            # enter, esc, tab, up, down, ctrl-c, ...
@@ -64,12 +64,13 @@ their own role. Worker mission commands remain blocked by the bridge.
 Delegating to an agent terminal (worker running Antigravity, Codex, Claude Code, Gemini,
 OpenCode, ...):
 
-1. `terminus graph` to find the worker and confirm it is `running`.
+1. `terminus graph` once, to find the worker and confirm it is `running`.
 2. `terminus terminal read <id> --tail 40` to check it is idle at its prompt.
 3. `terminus terminal write <id> "<self-contained task>"`. The worker cannot see
    your conversation: include goal, files, constraints and how to report back.
-4. Poll with `terminus terminal read <id> --tail 80` (wait between polls, e.g.
-   `sleep 20`) until the worker finishes. Do not spam writes while it works.
+4. Wait at least 20 seconds, then `terminus terminal read <id> --tail 80` once.
+   Repeat only if the tail changed and the worker is still running. Do not poll
+   in a tight loop and do not write again while it is working.
 5. Verify the result yourself (files, tests, browser) before reporting success.
 
 `terminal write` sends the text first and presses Enter separately, so agent
