@@ -331,6 +331,33 @@ body,
   transform-origin: 0 0;
 }
 
+.runtime-canvas-drag-shield {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  cursor: grabbing;
+  user-select: none;
+  background: transparent;
+}
+
+.runtime-canvas-drag-shield.is-active {
+  display: block;
+}
+
+.runtime-canvas-node.is-dragging,
+.runtime-canvas-item.is-dragging {
+  will-change: transform;
+  z-index: 240;
+}
+
+.runtime-canvas-surface.is-interacting .runtime-canvas-node,
+.runtime-canvas-viewport.is-panning .runtime-canvas-node,
+.runtime-canvas-surface.is-interacting .runtime-canvas-item,
+.runtime-canvas-viewport.is-panning .runtime-canvas-item {
+  pointer-events: none;
+}
+
 .runtime-canvas-surface.is-interacting,
 .runtime-canvas-viewport.is-panning .runtime-canvas-surface {
   will-change: transform;

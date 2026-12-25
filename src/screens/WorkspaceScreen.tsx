@@ -224,6 +224,7 @@ const CanvasPanelNode = React.memo(({
     <div
       className={`runtime-canvas-node absolute ${isMultiSelected ? 'is-multi-selected' : ''}`}
       data-panel-id={panel.id}
+      draggable={false}
       style={{ left: frame.x, top: frame.y, width: frame.w, height: frame.h, zIndex }}
       onPointerDownCapture={(event) => onPanelPointerDown(event, panel)}
       onContextMenu={handleContextMenu}
@@ -340,8 +341,6 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const [agentConfigProfileId, setAgentConfigProfileId] = useState('');
   const [agentConfigBusy, setAgentConfigBusy] = useState(false);
   const [agentConfigError, setAgentConfigError] = useState<string | null>(null);
-  const [isDraggingNode, setIsDraggingNode] = useState(false);
-  const [draggingNodeIds, setDraggingNodeIds] = useState<string[]>([]);
   const [activeFlowNodeIds, setActiveFlowNodeIds] = useState<string[]>([]);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const flowTimersRef = useRef<Map<string, number>>(new Map());
@@ -395,6 +394,25 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const panelsRef = useRef<AgentPanel[]>(session.panels);
   const canvasViewportRef = useRef<HTMLDivElement>(null);
   const canvasSurfaceRef = useRef<HTMLDivElement>(null);
+  const dragShieldRef = useRef<HTMLDivElement>(null);
+  const selectionRectElRef = useRef<HTMLDivElement>(null);
+  const selectionGestureRef = useRef<SelectionRect | null>(null);
+  const selectedPanelIdsRef = useRef<string[]>([]);
+  const selectedCanvasItemIdsRef = useRef<string[]>([]);
+  const canvasItemFrameByIdRef = useRef<Map<string, { x: number; y: number; w: number; h: number }>>(new Map());
+  const dragDomCacheRef = useRef<{
+    panels: Map<string, HTMLElement>;
+    items: Map<string, HTMLElement>;
+    origins: DragPreview;
+    connections: Array<{ connection: RuntimeConnection; index: number; group: Element }>;
+    captureTarget: HTMLElement | null;
+    pointerId: number;
+  } | null>(null);
+  const pendingCanvasSelectionRef = useRef<{
+    panelIds: string[];
+    itemIds: string[];
+    focusPanelId: string | null;
+  } | null>(null);
   const panRef = useRef({ x: 24, y: 18 });
   const zoomRef = useRef(1);
   const cameraRafRef = useRef<number | null>(null);
@@ -471,15 +489,143 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const syncCanvasGestureClasses = (panning: boolean, dragging: boolean) => {
     canvasViewportRef.current?.classList.toggle('is-panning', panning);
     canvasSurfaceRef.current?.classList.toggle('is-interacting', panning || dragging);
+    dragShieldRef.current?.classList.toggle('is-active', dragging);
+  };
+
+  const readNodeCoord = (node: HTMLElement | null, axis: 'left' | 'top', fallback: number) => {
+    if (!node) return fallback;
+    const parsed = Number.parseFloat(node.style[axis]);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+
+  const captureCanvasPointer = (target: EventTarget | null, pointerId: number) => {
+    if (!(target instanceof HTMLElement)) return;
+    try {
+      target.setPointerCapture(pointerId);
+    } catch {
+      // Pointer capture is optional; the drag shield still keeps the gesture alive.
+    }
+  };
+
+  const releaseCanvasPointer = () => {
+    const cache = dragDomCacheRef.current;
+    if (!cache?.captureTarget) return;
+    try {
+      if (cache.captureTarget.hasPointerCapture(cache.pointerId)) {
+        cache.captureTarget.releasePointerCapture(cache.pointerId);
+      }
+    } catch {
+      // Ignore if the pointer was already released.
+    }
+  };
+
+  const cacheDragDom = (panelIds: string[], itemIds: string[], origins: DragPreview, captureTarget: HTMLElement | null, pointerId: number) => {
+    const surface = canvasSurfaceRef.current;
+    const panels = new Map<string, HTMLElement>();
+    const items = new Map<string, HTMLElement>();
+    const connections: Array<{ connection: RuntimeConnection; index: number; group: Element }> = [];
+    if (surface) {
+      panelIds.forEach((panelId) => {
+        const node = surface.querySelector(`.runtime-canvas-node[data-panel-id="${CSS.escape(panelId)}"]`) as HTMLElement | null;
+        if (!node) return;
+        node.classList.add('is-dragging');
+        panels.set(panelId, node);
+      });
+      itemIds.forEach((itemId) => {
+        const node = surface.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`) as HTMLElement | null;
+        if (!node) return;
+        node.classList.add('is-dragging');
+        items.set(itemId, node);
+      });
+      const dragged = new Set([...panelIds, ...itemIds]);
+      (session.connections || []).forEach((connection, index) => {
+        if (!dragged.has(connection.fromId) && !dragged.has(connection.toId)) return;
+        const group = surface.querySelector(`[data-connection-id="${CSS.escape(connection.id)}"]`);
+        if (group) connections.push({ connection, index, group });
+      });
+    }
+    dragDomCacheRef.current = { panels, items, origins, connections, captureTarget, pointerId };
+  };
+
+  const clearDragDom = () => {
+    const cache = dragDomCacheRef.current;
+    if (!cache) return;
+    cache.panels.forEach((node) => {
+      node.classList.remove('is-dragging');
+      node.style.transform = '';
+    });
+    cache.items.forEach((node) => {
+      node.classList.remove('is-dragging');
+      node.style.transform = '';
+    });
+    releaseCanvasPointer();
+    dragDomCacheRef.current = null;
+  };
+
+  const paintCanvasSelection = (panelIds: string[], itemIds: string[]) => {
+    const surface = canvasSurfaceRef.current;
+    if (!surface) return;
+    const multi = panelIds.length + itemIds.length > 1;
+    surface.querySelectorAll('.runtime-canvas-node').forEach((node) => {
+      const id = (node as HTMLElement).dataset.panelId || '';
+      node.classList.toggle('is-multi-selected', multi && panelIds.includes(id));
+    });
+    surface.querySelectorAll('.runtime-canvas-item').forEach((node) => {
+      const id = (node as HTMLElement).dataset.itemId || '';
+      node.classList.toggle('is-selected', itemIds.includes(id));
+    });
+  };
+
+  const hideSelectionRectDom = () => {
+    const rectEl = selectionRectElRef.current;
+    if (!rectEl) return;
+    rectEl.style.display = 'none';
+    rectEl.style.width = '0px';
+    rectEl.style.height = '0px';
+  };
+
+  const paintSelectionRectDom = (rect: SelectionRect) => {
+    const rectEl = selectionRectElRef.current;
+    if (!rectEl) return;
+    rectEl.style.display = 'block';
+    rectEl.style.left = `${rect.x}px`;
+    rectEl.style.top = `${rect.y}px`;
+    rectEl.style.width = `${rect.w}px`;
+    rectEl.style.height = `${rect.h}px`;
+  };
+
+  const collectMarqueeSelection = (rect: SelectionRect) => {
+    const panelIds = Array.from(panelFrameByIdRef.current.entries())
+      .filter(([, frame]) => intersectsRect(frame, rect))
+      .map(([panelId]) => panelId);
+    const itemIds = Array.from(canvasItemFrameByIdRef.current.entries())
+      .filter(([, frame]) => intersectsRect(frame, rect))
+      .map(([itemId]) => itemId);
+    return { panelIds, itemIds };
+  };
+
+  const applyPendingCanvasSelection = () => {
+    const pending = pendingCanvasSelectionRef.current;
+    pendingCanvasSelectionRef.current = null;
+    if (!pending) return;
+    setSelectedPanelIds(pending.panelIds);
+    setSelectedCanvasItemIds(pending.itemIds);
+    if (pending.focusPanelId) {
+      patchSession((current) => (
+        current.selectedPanelId === pending.focusPanelId
+          ? current
+          : { ...current, selectedPanelId: pending.focusPanelId }
+      ));
+    } else if (pending.panelIds.length === 0) {
+      patchSession((current) => (
+        current.selectedPanelId == null ? current : { ...current, selectedPanelId: null }
+      ));
+    }
   };
 
   const publishDragPreview = (preview: DragPreview) => {
     dragPreviewRef.current = preview;
-    if (dragPreviewRafRef.current != null) return;
-    dragPreviewRafRef.current = window.requestAnimationFrame(() => {
-      dragPreviewRafRef.current = null;
-      if (dragPreviewRef.current) applyDragPreviewDomRef.current(dragPreviewRef.current);
-    });
+    applyDragPreviewDomRef.current(preview);
   };
 
   const commitDragPreview = () => {
@@ -488,30 +634,48 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       dragPreviewRafRef.current = null;
     }
     const preview = dragPreviewRef.current;
+    const cache = dragDomCacheRef.current;
     dragPreviewRef.current = null;
     canvasGestureRef.current = Boolean(panDragRef.current);
     syncCanvasGestureClasses(Boolean(panDragRef.current), false);
     if (discardDragPreviewRef.current) {
       discardDragPreviewRef.current = false;
-      const surface = canvasSurfaceRef.current;
-      if (surface && preview) {
-        Object.keys(preview.panels).forEach((panelId) => {
-          const frame = panelFrameByIdRef.current.get(panelId);
-          const node = surface.querySelector(`.runtime-canvas-node[data-panel-id="${CSS.escape(panelId)}"]`) as HTMLElement | null;
-          if (!frame || !node) return;
-          node.style.left = `${frame.x}px`;
-          node.style.top = `${frame.y}px`;
+      if (cache) {
+        cache.panels.forEach((node, panelId) => {
+          const origin = cache.origins.panels[panelId];
+          if (!origin) return;
+          node.style.left = `${origin.x}px`;
+          node.style.top = `${origin.y}px`;
+          node.style.transform = '';
         });
-        Object.keys(preview.items).forEach((itemId) => {
-          const item = (session.canvasItems || []).find((entry) => entry.id === itemId);
-          const node = surface.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`) as HTMLElement | null;
-          if (!item || !node) return;
-          node.style.left = `${item.x}px`;
-          node.style.top = `${item.y}px`;
+        cache.items.forEach((node, itemId) => {
+          const origin = cache.origins.items[itemId];
+          if (!origin) return;
+          node.style.left = `${origin.x}px`;
+          node.style.top = `${origin.y}px`;
+          node.style.transform = '';
         });
       }
+      clearDragDom();
       return;
     }
+    if (preview && cache) {
+      cache.panels.forEach((node, panelId) => {
+        const position = preview.panels[panelId];
+        if (!position) return;
+        node.style.left = `${position.x}px`;
+        node.style.top = `${position.y}px`;
+        node.style.transform = '';
+      });
+      cache.items.forEach((node, itemId) => {
+        const position = preview.items[itemId];
+        if (!position) return;
+        node.style.left = `${position.x}px`;
+        node.style.top = `${position.y}px`;
+        node.style.transform = '';
+      });
+    }
+    clearDragDom();
     if (!preview) return;
 
     const panelIds = Object.keys(preview.panels);
@@ -694,6 +858,8 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   const canvasItems = session.canvasItems || [];
   const connections = session.connections || [];
   const nodeLayers = session.nodeLayers || {};
+  selectedPanelIdsRef.current = selectedPanelIds;
+  selectedCanvasItemIdsRef.current = selectedCanvasItemIds;
   const selectedNodeCount = selectedPanelIds.length + selectedCanvasItemIds.length;
   const selectedTextItem = selectedNodeCount === 1
     ? canvasItems.find((item) => item.id === selectedCanvasItemIds[0] && item.type === 'text')
@@ -813,6 +979,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       }
     };
   });
+  canvasItemFrameByIdRef.current = new Map(canvasItemFrames.map(({ item, frame }) => [item.id, frame]));
 
   // Auto-heal any corrupted or runaway coordinates in session layout or canvas items
   useEffect(() => {
@@ -1583,38 +1750,66 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
     dragCleanupRef.current?.();
 
-    const isGroupDrag = selectedNodeCount > 1 && selectedPanelIds.includes(panel.id);
-    const dragPanelIds = isGroupDrag ? [...selectedPanelIds] : [panel.id];
-    const dragItemIds = isGroupDrag ? [...selectedCanvasItemIds] : [];
-    if (isGroupDrag) {
-      handleSelectPanel(panel.id);
-    } else {
-      selectSinglePanel(panel.id);
-    }
+    const currentSelectedPanelIds = selectedPanelIdsRef.current;
+    const currentSelectedItemIds = selectedCanvasItemIdsRef.current;
+    const currentSelectedCount = currentSelectedPanelIds.length + currentSelectedItemIds.length;
+    const isGroupDrag = currentSelectedCount > 1 && currentSelectedPanelIds.includes(panel.id);
+    const dragPanelIds = isGroupDrag ? [...currentSelectedPanelIds] : [panel.id];
+    const dragItemIds = isGroupDrag ? [...currentSelectedItemIds] : [];
+    pendingCanvasSelectionRef.current = {
+      panelIds: dragPanelIds,
+      itemIds: dragItemIds,
+      focusPanelId: panel.id
+    };
+    setSelectedPanelIds(dragPanelIds);
+    setSelectedCanvasItemIds(dragItemIds);
+    selectedPanelIdsRef.current = dragPanelIds;
+    selectedCanvasItemIdsRef.current = dragItemIds;
+    paintCanvasSelection(dragPanelIds, dragItemIds);
 
-    const startPanelFrames = panelFrames
-      .filter(({ panel: framePanel }) => dragPanelIds.includes(framePanel.id))
-      .map(({ panel: framePanel, frame }) => ({ panel: framePanel, frame }));
-    const startItemFrames = canvasItems
-      .filter((item) => dragItemIds.includes(item.id))
-      .map((item) => ({ id: item.id, x: item.x, y: item.y }));
+    const surface = canvasSurfaceRef.current;
+    const startPanelFrames = dragPanelIds.map((panelId) => {
+      const frame = panelFrameByIdRef.current.get(panelId);
+      const node = surface?.querySelector(`.runtime-canvas-node[data-panel-id="${CSS.escape(panelId)}"]`) as HTMLElement | null;
+      return {
+        id: panelId,
+        x: readNodeCoord(node, 'left', frame?.x ?? 0),
+        y: readNodeCoord(node, 'top', frame?.y ?? 0)
+      };
+    });
+    const startItemFrames = dragItemIds.map((itemId) => {
+      const frame = canvasItemFrameByIdRef.current.get(itemId);
+      const node = surface?.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`) as HTMLElement | null;
+      return {
+        id: itemId,
+        x: readNodeCoord(node, 'left', frame?.x ?? 0),
+        y: readNodeCoord(node, 'top', frame?.y ?? 0)
+      };
+    });
+    const origins: DragPreview = {
+      panels: Object.fromEntries(startPanelFrames.map((entry) => [entry.id, { x: entry.x, y: entry.y }])),
+      items: Object.fromEntries(startItemFrames.map((entry) => [entry.id, { x: entry.x, y: entry.y }]))
+    };
     const startX = e.clientX;
     const startY = e.clientY;
-    const currentZoom = Number.isFinite(zoomRef.current) && zoomRef.current > 0.05 ? zoomRef.current : 1;
+    const pointerId = e.pointerId;
+    const captureTarget = e.currentTarget as HTMLElement;
 
     canvasGestureRef.current = true;
     syncCanvasGestureClasses(false, true);
-    setIsDraggingNode(true);
-    setDraggingNodeIds([...dragPanelIds, ...dragItemIds]);
+    captureCanvasPointer(captureTarget, pointerId);
+    cacheDragDom(dragPanelIds, dragItemIds, origins, captureTarget, pointerId);
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const currentZoom = Number.isFinite(zoomRef.current) && zoomRef.current > 0.05 ? zoomRef.current : 1;
       const deltaX = (moveEvent.clientX - startX) / currentZoom;
       const deltaY = (moveEvent.clientY - startY) / currentZoom;
       const preview: DragPreview = { panels: {}, items: {} };
-      startPanelFrames.forEach(({ panel: framePanel, frame }) => {
-        preview.panels[framePanel.id] = {
-          x: clampCanvasCoord(frame.x + deltaX),
-          y: clampCanvasCoord(frame.y + deltaY)
+      startPanelFrames.forEach((startFrame) => {
+        preview.panels[startFrame.id] = {
+          x: clampCanvasCoord(startFrame.x + deltaX),
+          y: clampCanvasCoord(startFrame.y + deltaY)
         };
       });
       startItemFrames.forEach((startItem) => {
@@ -1632,12 +1827,12 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       document.removeEventListener('pointercancel', cleanup);
       window.removeEventListener('blur', cleanup);
       commitDragPreview();
-      setIsDraggingNode(false);
-      setDraggingNodeIds([]);
+      applyPendingCanvasSelection();
       dragCleanupRef.current = null;
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
       cleanup();
     };
 
@@ -1660,36 +1855,66 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
     dragCleanupRef.current?.();
 
-    const isGroupDrag = selectedNodeCount > 1 && selectedCanvasItemIds.includes(item.id);
-    const dragPanelIds = isGroupDrag ? [...selectedPanelIds] : [];
-    const dragItemIds = isGroupDrag ? [...selectedCanvasItemIds] : [item.id];
-    if (!isGroupDrag) {
-      selectSingleCanvasItem(item.id);
-    }
+    const currentSelectedPanelIds = selectedPanelIdsRef.current;
+    const currentSelectedItemIds = selectedCanvasItemIdsRef.current;
+    const currentSelectedCount = currentSelectedPanelIds.length + currentSelectedItemIds.length;
+    const isGroupDrag = currentSelectedCount > 1 && currentSelectedItemIds.includes(item.id);
+    const dragPanelIds = isGroupDrag ? [...currentSelectedPanelIds] : [];
+    const dragItemIds = isGroupDrag ? [...currentSelectedItemIds] : [item.id];
+    pendingCanvasSelectionRef.current = {
+      panelIds: dragPanelIds,
+      itemIds: dragItemIds,
+      focusPanelId: null
+    };
+    setSelectedPanelIds(dragPanelIds);
+    setSelectedCanvasItemIds(dragItemIds);
+    selectedPanelIdsRef.current = dragPanelIds;
+    selectedCanvasItemIdsRef.current = dragItemIds;
+    paintCanvasSelection(dragPanelIds, dragItemIds);
 
+    const surface = canvasSurfaceRef.current;
+    const startItemFrames = dragItemIds.map((itemId) => {
+      const frame = canvasItemFrameByIdRef.current.get(itemId);
+      const node = surface?.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`) as HTMLElement | null;
+      return {
+        id: itemId,
+        x: readNodeCoord(node, 'left', frame?.x ?? 0),
+        y: readNodeCoord(node, 'top', frame?.y ?? 0)
+      };
+    });
+    const startPanelFrames = dragPanelIds.map((panelId) => {
+      const frame = panelFrameByIdRef.current.get(panelId);
+      const node = surface?.querySelector(`.runtime-canvas-node[data-panel-id="${CSS.escape(panelId)}"]`) as HTMLElement | null;
+      return {
+        id: panelId,
+        x: readNodeCoord(node, 'left', frame?.x ?? 0),
+        y: readNodeCoord(node, 'top', frame?.y ?? 0)
+      };
+    });
+    const origins: DragPreview = {
+      panels: Object.fromEntries(startPanelFrames.map((entry) => [entry.id, { x: entry.x, y: entry.y }])),
+      items: Object.fromEntries(startItemFrames.map((entry) => [entry.id, { x: entry.x, y: entry.y }]))
+    };
     const startX = e.clientX;
     const startY = e.clientY;
-    const currentZoom = Number.isFinite(zoomRef.current) && zoomRef.current > 0.05 ? zoomRef.current : 1;
-    const startItemFrames = canvasItemFrames
-      .filter(({ item: canvasItem }) => dragItemIds.includes(canvasItem.id))
-      .map(({ item: canvasItem, frame }) => ({ id: canvasItem.id, x: frame.x, y: frame.y }));
-    const startPanelFrames = panelFrames
-      .filter(({ panel: framePanel }) => dragPanelIds.includes(framePanel.id))
-      .map(({ panel: framePanel, frame }) => ({ panel: framePanel, frame }));
+    const pointerId = e.pointerId;
+    const captureTarget = e.currentTarget as HTMLElement;
 
     canvasGestureRef.current = true;
     syncCanvasGestureClasses(false, true);
-    setIsDraggingNode(true);
-    setDraggingNodeIds([...dragPanelIds, ...dragItemIds]);
+    captureCanvasPointer(captureTarget, pointerId);
+    cacheDragDom(dragPanelIds, dragItemIds, origins, captureTarget, pointerId);
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const currentZoom = Number.isFinite(zoomRef.current) && zoomRef.current > 0.05 ? zoomRef.current : 1;
       const deltaX = (moveEvent.clientX - startX) / currentZoom;
       const deltaY = (moveEvent.clientY - startY) / currentZoom;
       const preview: DragPreview = { panels: {}, items: {} };
-      startPanelFrames.forEach(({ panel: framePanel, frame }) => {
-        preview.panels[framePanel.id] = {
-          x: clampCanvasCoord(frame.x + deltaX),
-          y: clampCanvasCoord(frame.y + deltaY)
+      startPanelFrames.forEach((startFrame) => {
+        preview.panels[startFrame.id] = {
+          x: clampCanvasCoord(startFrame.x + deltaX),
+          y: clampCanvasCoord(startFrame.y + deltaY)
         };
       });
       startItemFrames.forEach((startItem) => {
@@ -1707,12 +1932,12 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       document.removeEventListener('pointercancel', cleanup);
       window.removeEventListener('blur', cleanup);
       commitDragPreview();
-      setIsDraggingNode(false);
-      setDraggingNodeIds([]);
+      applyPendingCanvasSelection();
       dragCleanupRef.current = null;
     };
 
-    const handlePointerUp = () => {
+    const handlePointerUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
       cleanup();
     };
 
@@ -1784,8 +2009,12 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
     if (isMac ? e.metaKey : (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
       const start = clientToCanvasPoint(e.clientX, e.clientY);
-      setSelectionRect({ startX: start.x, startY: start.y, x: start.x, y: start.y, w: 0, h: 0 });
+      const nextRect = { startX: start.x, startY: start.y, x: start.x, y: start.y, w: 0, h: 0 };
+      selectionGestureRef.current = nextRect;
+      setSelectionRect(nextRect);
+      paintSelectionRectDom(nextRect);
       setContextMenu(null);
+      captureCanvasPointer(e.currentTarget, e.pointerId);
       return;
     }
 
@@ -1809,25 +2038,21 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (selectionRect) {
+    const activeSelection = selectionGestureRef.current;
+    if (activeSelection) {
       e.preventDefault();
       const next = clientToCanvasPoint(e.clientX, e.clientY);
-      const x = Math.min(selectionRect.startX, next.x);
-      const y = Math.min(selectionRect.startY, next.y);
-      const w = Math.abs(next.x - selectionRect.startX);
-      const h = Math.abs(next.y - selectionRect.startY);
-      const rect = { ...selectionRect, x, y, w, h };
-      setSelectionRect(rect);
-      setSelectedPanelIds(
-        panelFrames
-          .filter(({ frame }) => intersectsRect(frame, rect))
-          .map(({ panel }) => panel.id)
-      );
-      setSelectedCanvasItemIds(
-        canvasItemFrames
-          .filter(({ frame }) => intersectsRect(frame, rect))
-          .map(({ item }) => item.id)
-      );
+      const x = Math.min(activeSelection.startX, next.x);
+      const y = Math.min(activeSelection.startY, next.y);
+      const w = Math.abs(next.x - activeSelection.startX);
+      const h = Math.abs(next.y - activeSelection.startY);
+      const rect = { ...activeSelection, x, y, w, h };
+      selectionGestureRef.current = rect;
+      paintSelectionRectDom(rect);
+      const hit = collectMarqueeSelection(rect);
+      selectedPanelIdsRef.current = hit.panelIds;
+      selectedCanvasItemIdsRef.current = hit.itemIds;
+      paintCanvasSelection(hit.panelIds, hit.itemIds);
       return;
     }
 
@@ -1918,10 +2143,28 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   };
 
   const stopPan = () => {
+    if (selectionGestureRef.current) {
+      const rect = selectionGestureRef.current;
+      const hit = collectMarqueeSelection(rect);
+      selectionGestureRef.current = null;
+      hideSelectionRectDom();
+      setSelectionRect(null);
+      setSelectedPanelIds(hit.panelIds);
+      setSelectedCanvasItemIds(hit.itemIds);
+      selectedPanelIdsRef.current = hit.panelIds;
+      selectedCanvasItemIdsRef.current = hit.itemIds;
+      if (hit.panelIds.length === 1 && hit.itemIds.length === 0) {
+        handleSelectPanel(hit.panelIds[0]);
+      } else if (hit.panelIds.length === 0) {
+        patchSession((current) => (
+          current.selectedPanelId == null ? current : { ...current, selectedPanelId: null }
+        ));
+      }
+    }
     if (panDragRef.current) {
       panDragRef.current = null;
       canvasGestureRef.current = Boolean(dragPreviewRef.current);
-      syncCanvasGestureClasses(false, Boolean(dragPreviewRef.current) || isDraggingNode);
+      syncCanvasGestureClasses(false, Boolean(dragPreviewRef.current));
       applyCameraTransform();
       commitCameraState();
       patchSession((current) => ({ ...current, selectedPanelId: null }));
@@ -1929,6 +2172,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       setSelectedCanvasItemIds([]);
       setEditingTextItemId(null);
     }
+    hideSelectionRectDom();
     setSelectionRect(null);
   };
 
@@ -2345,26 +2589,45 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
   };
 
   applyDragPreviewDomRef.current = (preview: DragPreview) => {
+    const cache = dragDomCacheRef.current;
     const surface = canvasSurfaceRef.current;
     if (!surface) return;
 
     Object.entries(preview.panels).forEach(([panelId, position]) => {
-      const node = surface.querySelector(`.runtime-canvas-node[data-panel-id="${CSS.escape(panelId)}"]`) as HTMLElement | null;
+      const node = cache?.panels.get(panelId)
+        || surface.querySelector(`.runtime-canvas-node[data-panel-id="${CSS.escape(panelId)}"]`) as HTMLElement | null;
       if (!node) return;
-      node.style.left = `${position.x}px`;
-      node.style.top = `${position.y}px`;
+      const origin = cache?.origins.panels[panelId];
+      if (origin) {
+        node.style.transform = `translate(${position.x - origin.x}px, ${position.y - origin.y}px)`;
+      } else {
+        node.style.left = `${position.x}px`;
+        node.style.top = `${position.y}px`;
+      }
     });
 
     Object.entries(preview.items).forEach(([itemId, position]) => {
-      const node = surface.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`) as HTMLElement | null;
+      const node = cache?.items.get(itemId)
+        || surface.querySelector(`[data-item-id="${CSS.escape(itemId)}"]`) as HTMLElement | null;
       if (!node) return;
-      node.style.left = `${position.x}px`;
-      node.style.top = `${position.y}px`;
+      const origin = cache?.origins.items[itemId];
+      if (origin) {
+        node.style.transform = `translate(${position.x - origin.x}px, ${position.y - origin.y}px)`;
+      } else {
+        node.style.left = `${position.x}px`;
+        node.style.top = `${position.y}px`;
+      }
     });
 
-    (session.connections || []).forEach((connection, index) => {
-      const group = surface.querySelector(`[data-connection-id="${CSS.escape(connection.id)}"]`);
-      if (!group) return;
+    const connectionsToUpdate = cache?.connections.length
+      ? cache.connections
+      : (session.connections || []).map((connection, index) => ({
+          connection,
+          index,
+          group: surface.querySelector(`[data-connection-id="${CSS.escape(connection.id)}"]`)
+        })).filter((entry): entry is { connection: RuntimeConnection; index: number; group: Element } => Boolean(entry.group));
+
+    connectionsToUpdate.forEach(({ connection, index, group }) => {
       const path = getRopePath(connection, index);
       const anchors = getConnectionAnchors(connection, index);
       if (!path || !anchors) return;
@@ -2383,8 +2646,9 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
 
   useLayoutEffect(() => {
     applyCameraTransform();
-    syncCanvasGestureClasses(Boolean(panDragRef.current), Boolean(dragPreviewRef.current) || isDraggingNode);
+    syncCanvasGestureClasses(Boolean(panDragRef.current), Boolean(dragPreviewRef.current) || Boolean(dragCleanupRef.current));
     if (dragPreviewRef.current) applyDragPreviewDomRef.current(dragPreviewRef.current);
+    if (selectionGestureRef.current) paintSelectionRectDom(selectionGestureRef.current);
   });
 
   const getDraftPath = () => {
@@ -2556,9 +2820,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
         </div>
       </div>
 
-      {isDraggingNode && (
-        <div className="fixed inset-0 z-[9999] bg-transparent cursor-grabbing pointer-events-auto select-none" />
-      )}
+      <div ref={dragShieldRef} className="runtime-canvas-drag-shield" />
 
       <div
         ref={canvasViewportRef}
@@ -2571,7 +2833,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
       >
         <div
           ref={canvasSurfaceRef}
-          className={`absolute left-0 top-0 runtime-canvas-surface ${isDraggingNode ? 'is-interacting' : ''} ${connectionDraft ? 'is-connecting' : ''}`}
+          className={`absolute left-0 top-0 runtime-canvas-surface ${connectionDraft ? 'is-connecting' : ''}`}
           style={{
             width: CANVAS_WIDTH,
             height: CANVAS_HEIGHT,
@@ -2586,8 +2848,6 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
               if (!path) return null;
 
               const isFlowing =
-                draggingNodeIds.includes(connection.fromId) ||
-                draggingNodeIds.includes(connection.toId) ||
                 activeFlowNodeIds.includes(connection.fromId) ||
                 activeFlowNodeIds.includes(connection.toId);
 
@@ -2703,18 +2963,18 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
             })()}
           </svg>
 
-          {selectionRect && (
-            <div
-              className="runtime-selection-rect absolute"
-              style={{
-                left: selectionRect.x,
-                top: selectionRect.y,
-                width: selectionRect.w,
-                height: selectionRect.h,
-                zIndex: 9999
-              }}
-            />
-          )}
+          <div
+            ref={selectionRectElRef}
+            className="runtime-selection-rect absolute"
+            style={{
+              display: selectionRect ? 'block' : 'none',
+              left: selectionRect?.x ?? 0,
+              top: selectionRect?.y ?? 0,
+              width: selectionRect?.w ?? 0,
+              height: selectionRect?.h ?? 0,
+              zIndex: 9999
+            }}
+          />
 
           {canvasItemFrames.map(({ item, frame }) => {
             const itemHeight = item.type === 'text' ? getTextDisplayHeight(item) : item.h;
@@ -2731,6 +2991,7 @@ export const WorkspaceScreen: React.FC<WorkspaceScreenProps> = ({
                       ? 'border bg-accent/8 border-accent/35'
                       : 'runtime-text-node'
                 } ${isSelectedItem ? 'is-selected' : ''}`}
+                draggable={false}
                 style={{ left: frame.x, top: frame.y, width: item.w, height: itemHeight, zIndex: item.zIndex || 1 }}
                 onPointerDown={(e) => startCanvasItemDrag(e, item)}
                 tabIndex={item.type === 'text' ? 0 : undefined}
